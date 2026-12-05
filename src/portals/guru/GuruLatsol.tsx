@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { storageService } from '@/services/storageService';
@@ -30,6 +30,12 @@ export const GuruLatsol: React.FC<{
   showToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }> = ({ currentUser, showToast }) => {
   const [dbState, setDbState] = useState(storageService.getState());
+
+  useEffect(() => {
+    return storageService.subscribe(newState => {
+      setDbState({ ...newState });
+    });
+  }, []);
   const [selectedRoom, setSelectedRoom] = useState<LatsolRoom | null>(null);
   const [viewDetailSub, setViewDetailSub] = useState<LatsolSubmission | null>(null);
   const [filterRoomId, setFilterRoomId] = useState<string>('all');

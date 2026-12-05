@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { storageService } from '@/services/storageService';
 import { soundService } from '@/services/soundService';
 import { Database, Download, Upload, AlertTriangle, RefreshCw, FileJson, HardDriveDownload, ShieldAlert, Loader2 } from 'lucide-react';
@@ -6,7 +6,13 @@ import { Database, Download, Upload, AlertTriangle, RefreshCw, FileJson, HardDri
 export const AdminMaintenance: React.FC<{
   showToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }> = ({ showToast }) => {
-  const db = storageService.getState();
+  const [db, setDb] = useState(storageService.getState());
+
+  useEffect(() => {
+    return storageService.subscribe(newState => {
+      setDb({ ...newState });
+    });
+  }, []);
 
   const handleExportJSON = () => {
     soundService.click();

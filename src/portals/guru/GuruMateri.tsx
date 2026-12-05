@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Modal } from '@/components/ui/modal';
 import { DocumentPreviewModal, DocumentPreviewItem } from '@/components/ui/DocumentPreviewModal';
 import { storageService } from '@/services/storageService';
@@ -49,6 +49,12 @@ export const GuruMateri: React.FC<{
 }> = ({ showToast }) => {
   const [db, setDb] = useState(storageService.getState());
   const [activeTab, setActiveTab] = useState<'materi' | 'video'>('materi');
+
+  useEffect(() => {
+    return storageService.subscribe(newState => {
+      setDb({ ...newState });
+    });
+  }, []);
 
   // Chapter / Materi Form State
   const [isFormOpen, setIsFormOpen] = useState(false);

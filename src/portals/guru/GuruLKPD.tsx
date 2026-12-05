@@ -377,6 +377,9 @@ export const GuruLKPD: React.FC<{
     soundService.click();
     storageService.update(draft => {
       draft.lkpdList = draft.lkpdList.filter(l => l.id !== id);
+      if (draft.activeLkpdId === id) {
+        draft.activeLkpdId = draft.lkpdList[0]?.id || 'lkpd_1';
+      }
       draft.lkpdUpdatedAt = Date.now();
     });
     await storageService.saveImmediately();
@@ -750,22 +753,42 @@ export const GuruLKPD: React.FC<{
         /* 4. Manage LKPD Grid Tab */
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {lkpdList.map((item, idx) => (
-              <div key={item.id} className="rounded-3xl bg-white dark:bg-[#111827] border-4 border-slate-950 dark:border-slate-700 p-6 shadow-[6px_6px_0px_0px_#0f172a] dark:shadow-[6px_6px_0px_0px_#000000] space-y-4">
+            {lkpdList.map((item, idx) => {
+              const isActive = (dbState.activeLkpdId || lkpdList[0]?.id) === item.id;
+              return (
+              <div key={item.id} className={`rounded-3xl bg-white dark:bg-[#111827] border-4 ${isActive ? 'border-emerald-600 dark:border-emerald-500' : 'border-slate-950 dark:border-slate-700'} p-6 shadow-[6px_6px_0px_0px_#0f172a] dark:shadow-[6px_6px_0px_0px_#000000] space-y-4`}>
                 <div className="flex items-start justify-between gap-3">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="px-2.5 py-0.5 rounded-lg bg-[#ffe600] text-slate-950 font-mono font-black text-xs border-2 border-slate-950 shadow-[1.5px_1.5px_0px_0px_#0f172a]">
                         LKPD #{idx + 1}
                       </span>
                       <span className="px-2 py-0.5 rounded-lg bg-cyan-100 dark:bg-cyan-900/50 text-cyan-950 dark:text-cyan-200 font-mono font-bold text-[11px] border border-cyan-800/30">
                         {item.questions?.length || 0} Butir Kegiatan
                       </span>
+                      {isActive && (
+                        <span className="px-2.5 py-0.5 rounded-lg bg-emerald-200 text-emerald-950 font-mono font-black text-[11px] border-2 border-slate-950 shadow-[1.5px_1.5px_0px_0px_#0f172a] flex items-center gap-1">
+                          <CheckCircle2 size={12} />
+                          <span>AKTIF UNTUK SISWA</span>
+                        </span>
+                      )}
                     </div>
                     <h3 className="font-black text-slate-950 dark:text-slate-100 text-base sm:text-lg">{item.title}</h3>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {!isActive && (
+                      <button
+                        type="button"
+                        onClick={() => handleSetActiveLKPD(item.id, item.title)}
+                        className="px-2.5 py-2 rounded-xl bg-emerald-300 hover:bg-emerald-400 text-slate-950 border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] font-mono font-black text-xs flex items-center gap-1 cursor-pointer active:translate-x-0.5 active:translate-y-0.5 transition-all"
+                        title="Jadikan LKPD utama bagi siswa"
+                      >
+                        <CheckCircle2 size={14} />
+                        <span>Aktifkan</span>
+                      </button>
+                    )}
                     <button
+                      type="button"
                       onClick={() => handleOpenEditLKPD(item)}
                       className="p-2 rounded-xl bg-sky-100 hover:bg-sky-200 text-slate-950 border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] font-black text-xs flex items-center gap-1 cursor-pointer active:translate-x-0.5 active:translate-y-0.5 transition-all"
                       title="Edit LKPD"
@@ -774,6 +797,7 @@ export const GuruLKPD: React.FC<{
                       <span>Edit</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleDeleteLKPD(item.id)}
                       className="p-2 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-950 border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] font-black text-xs cursor-pointer active:translate-x-0.5 active:translate-y-0.5 transition-all"
                       title="Hapus LKPD"
@@ -822,7 +846,8 @@ export const GuruLKPD: React.FC<{
                   </button>
                 </div>
               </div>
-            ))}
+            );
+            })}
           </div>
         </div>
       )}

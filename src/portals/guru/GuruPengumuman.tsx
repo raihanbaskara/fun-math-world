@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { storageService } from '@/services/storageService';
 import { soundService } from '@/services/soundService';
@@ -11,6 +11,12 @@ export const GuruPengumuman: React.FC<{
   showToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }> = ({ currentUser, onNavigate, showToast }) => {
   const [dbState, setDbState] = useState(storageService.getState());
+
+  useEffect(() => {
+    return storageService.subscribe(newState => {
+      setDbState({ ...newState });
+    });
+  }, []);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
 

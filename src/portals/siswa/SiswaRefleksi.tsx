@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { ArrowFillButton } from '@/components/ui/arrow-fill-button';
 import { EmojiRating, ratingOptions } from '@/components/ui/emoji-rating';
@@ -21,7 +21,14 @@ export const SiswaRefleksi: React.FC<{
   onNavigate: (route: string) => void;
   showToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }> = ({ currentUser, onNavigate, showToast }) => {
-  const db = storageService.getState();
+  const [db, setDb] = useState(storageService.getState());
+
+  useEffect(() => {
+    return storageService.subscribe(newState => {
+      setDb({ ...newState });
+    });
+  }, []);
+
   const pastReflections = db.reflections.filter(r => r.studentName === currentUser.name) || [];
 
   const [overallRating, setOverallRating] = useState<number>(4);

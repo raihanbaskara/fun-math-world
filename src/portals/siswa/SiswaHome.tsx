@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { User } from '@/types';
 import { storageService } from '@/services/storageService';
 import { soundService } from '@/services/soundService';
@@ -26,7 +26,13 @@ export const SiswaHome: React.FC<{
   currentUser: User;
   onNavigate: (route: string) => void;
 }> = ({ currentUser, onNavigate }) => {
-  const db = storageService.getState();
+  const [db, setDb] = useState(storageService.getState());
+
+  useEffect(() => {
+    return storageService.subscribe(newState => {
+      setDb({ ...newState });
+    });
+  }, []);
 
   const hasLKPD = (db.lkpdSubmissions || []).some(s => s.studentId === currentUser?.id) || (currentUser?.progress?.lkpd || 0) >= 100;
   const hasLatsol = (db.latsolSubmissions || []).some(s => s.studentId === currentUser?.id) || (currentUser?.progress?.latsol || 0) > 0;

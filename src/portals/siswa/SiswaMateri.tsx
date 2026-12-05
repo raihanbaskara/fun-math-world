@@ -336,7 +336,7 @@ export const SiswaMateri: React.FC<{
                     onClick={() => setPreviewItem({
                       title: currentChapter.title,
                       url: currentChapter.fileUrl,
-                      type: 'pdf',
+                      type: currentChapter.fileType || (currentChapter.fileUrl?.startsWith('data:image/') ? 'image' : 'pdf'),
                       name: currentChapter.fileName,
                       chapterCode: currentChapter.chapterCode,
                       badge: currentChapter.badge,

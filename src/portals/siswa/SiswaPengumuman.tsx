@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { ArrowFillButton } from '@/components/ui/arrow-fill-button';
 import { storageService } from '@/services/storageService';
@@ -22,7 +22,14 @@ export const SiswaPengumuman: React.FC<{
   showToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
 }> = ({ currentUser, showToast }) => {
   const [activeFilter, setActiveFilter] = useState<'all' | 'unread' | 'important'>('all');
-  const db = storageService.getState();
+  const [db, setDb] = useState(storageService.getState());
+
+  useEffect(() => {
+    return storageService.subscribe(newState => {
+      setDb({ ...newState });
+    });
+  }, []);
+
   const announcements = db.announcements;
   const readList = currentUser.readAnnouncements || [];
 
