@@ -106,15 +106,7 @@ export const NeobrutalMathHero: React.FC<NeobrutalMathHeroProps> = ({
             )}
           </div>
 
-          {/* Direct Link 2: STUDIO VISUAL */}
-          <button
-            onClick={() => handleNavClick(() => onNavigate('siswa/studio'))}
-            className="px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider text-slate-700 hover:text-slate-950 hover:bg-slate-100 transition-all cursor-pointer"
-          >
-            Studio Visual
-          </button>
-
-          {/* Direct Link 3: PANDUAN KURIKULUM */}
+          {/* Direct Link 2: PANDUAN KURIKULUM */}
           <button
             onClick={() => handleNavClick(() => onOpenModal?.('materi'))}
             className="px-3.5 py-1.5 rounded-full text-xs font-black uppercase tracking-wider text-slate-700 hover:text-slate-950 hover:bg-slate-100 transition-all cursor-pointer"
@@ -217,14 +209,6 @@ export const NeobrutalMathHero: React.FC<NeobrutalMathHeroProps> = ({
                 <span className="w-7 h-7 rounded-xl bg-slate-950 text-[#ffe600] flex items-center justify-center transition-transform group-hover:translate-x-0.5 shadow-[1px_1px_0px_0px_#0f172a]">
                   <ArrowRight size={16} className="stroke-[3]" />
                 </span>
-              </button>
-
-              <button
-                onClick={() => handleNavClick(() => onNavigate('siswa/studio'))}
-                className="px-5 py-3.5 rounded-2xl bg-white hover:bg-slate-100 text-slate-950 font-mono font-black text-sm uppercase tracking-wider border-3 border-slate-950 shadow-[4px_4px_0px_0px_#0f172a] hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[6px_6px_0px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer flex items-center gap-2"
-              >
-                <PieChart size={18} />
-                <span>Studio Visual</span>
               </button>
             </div>
 
