@@ -1,120 +1,68 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-function mergeSubmissionsWithTombstone(primary, secondary, deletedIds = []) {
-  const banned = new Set(deletedIds);
-  const map = new Map();
-  for (const item of secondary || []) {
-    if (!item || (item.id && banned.has(item.id))) continue;
-    const key = `${item.studentId}_${item.lkpdId || 'lkpd_1'}`;
-    map.set(key, item);
-  }
-  for (const item of primary || []) {
-    if (!item || (item.id && banned.has(item.id))) continue;
-    const key = `${item.studentId}_${item.lkpdId || 'lkpd_1'}`;
-    map.set(key, item);
-  }
-  return Array.from(map.values()).filter(item => !item.id || !banned.has(item.id));
-}
+function purgeDeletedUsersHistory(state) {
+  const deletedUserSet = new Set(state.deletedUserIds || []);
+  const deletedLkpdSet = new Set(state.deletedLkpdSubmissionIds || []);
+  const deletedEvalSet = new Set(state.deletedEvaluationSubmissionIds || []);
+  const deletedLatsolSet = new Set(state.deletedLatsolSubmissionIds || []);
 
-function mergeEvaluationWithTombstone(primary, secondary, deletedIds = []) {
-  const banned = new Set(deletedIds);
-  const map = new Map();
-  for (const item of secondary || []) {
-    if (!item || (item.id && banned.has(item.id))) continue;
-    const key = item.studentId || item.id;
-    if (key) map.set(key, item);
-  }
-  for (const item of primary || []) {
-    if (!item || (item.id && banned.has(item.id))) continue;
-    const key = item.studentId || item.id;
-    if (key) map.set(key, item);
-  }
-  return Array.from(map.values()).filter(item => !item.id || !banned.has(item.id));
-}
+  const nextUsers = (state.users || []).filter(u => u?.id && !deletedUserSet.has(u.id));
 
-test('Submission Deletion: Tombstoned LKPD submission is never resurrected by stale Device B cache', () => {
-  const cloudSubmissions = [];
-  const staleDeviceBSubmissions = [
-    { id: 'sub_std_deleted_1001', studentId: 'std_deleted', studentName: 'Akun Lama', lkpdId: 'lkpd_1', teacherScore: 80 }
-  ];
-  const mergedDeletedIds = Array.from(new Set(['sub_std_deleted_1001']));
+  const nextLkpd = (state.lkpdSubmissions || []).filter(s => {
+    if (!s || !s.studentId) return false;
+    if (deletedUserSet.has(s.studentId) || (s.id && deletedLkpdSet.has(s.id))) {
+      if (s.id) deletedLkpdSet.add(s.id);
+      return false;
+    }
+    return true;
+  });
 
-  const resolved = mergeSubmissionsWithTombstone(cloudSubmissions, staleDeviceBSubmissions, mergedDeletedIds);
-  assert.equal(resolved.length, 0, 'Deleted LKPD submission must stay deleted after merging stale cache');
-});
+  const nextEval = (state.evaluationSubmissions || []).filter(s => {
+    if (!s || !s.studentId) return false;
+    if (deletedUserSet.has(s.studentId) || (s.id && deletedEvalSet.has(s.id))) {
+      if (s.id) deletedEvalSet.add(s.id);
+      return false;
+    }
+    return true;
+  });
 
-test('Submission Deletion: Tombstoned Evaluasi submission is never resurrected by stale Device B cache', () => {
-  const cloudSubmissions = [
-    { id: 'eval_std_1_2000', studentId: 'std_1', studentName: 'Aisyah', score: 95 }
-  ];
-  const staleDeviceBSubmissions = [
-    { id: 'eval_std_1_2000', studentId: 'std_1', studentName: 'Aisyah', score: 95 },
-    { id: 'eval_std_old_1500', studentId: 'std_old', studentName: 'Siswa Dihapus', score: 40, antiCheat: { switchCount: 4, totalLeaveSeconds: 22 } }
-  ];
-  const mergedDeletedIds = ['eval_std_old_1500'];
+  const nextLatsol = (state.latsolSubmissions || []).filter(s => {
+    if (!s || !s.studentId) return false;
+    if (deletedUserSet.has(s.studentId) || (s.id && deletedLatsolSet.has(s.id))) {
+      if (s.id) deletedLatsolSet.add(s.id);
+      return false;
+    }
+    return true;
+  });
 
-  const resolved = mergeEvaluationWithTombstone(cloudSubmissions, staleDeviceBSubmissions, mergedDeletedIds);
-  assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].id, 'eval_std_1_2000');
-});
+  const nextReflections = (state.reflections || []).filter(r => {
+    if (!r) return false;
+    if (r.studentId && deletedUserSet.has(r.studentId)) return false;
+    return true;
+  });
 
-test('Submission Deletion: Active student can resubmit with new ID without being blocked by old tombstone', () => {
-  const oldTombstones = ['eval_std_2_1000'];
-  const newSubmission = [
-    { id: 'eval_std_2_9000', studentId: 'std_2', studentName: 'Budi', score: 88 }
-  ];
-
-  const resolved = mergeEvaluationWithTombstone(newSubmission, [], oldTombstones);
-  assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].id, 'eval_std_2_9000');
-  assert.equal(resolved[0].score, 88);
-});
-
-test('Submission Deletion Cascade: Removes student from Rekap Excel and Audit Integritas Anti-Cheat', () => {
-  const state = {
-    users: [
-      { id: 'std_1', name: 'Aisyah', role: 'siswa' },
-      { id: 'std_2', name: 'Budi', role: 'siswa' }
-    ],
-    deletedUserIds: ['std_deleted'],
-    excludedRekapUserIds: ['std_2'],
-    lkpdSubmissions: [
-      { id: 'sub_std_1_1', studentId: 'std_1', studentName: 'Aisyah', lkpdId: 'lkpd_1', antiCheat: { switchCount: 0, totalLeaveSeconds: 0 } }
-    ],
-    evaluationSubmissions: [
-      { id: 'eval_std_1_1', studentId: 'std_1', studentName: 'Aisyah', score: 90, antiCheat: { switchCount: 0, totalLeaveSeconds: 0 } }
-    ],
-    latsolSubmissions: []
+  return {
+    ...state,
+    users: nextUsers,
+    deletedLkpdSubmissionIds: Array.from(deletedLkpdSet),
+    deletedEvaluationSubmissionIds: Array.from(deletedEvalSet),
+    deletedLatsolSubmissionIds: Array.from(deletedLatsolSet),
+    excludedRekapUserIds: [],
+    lkpdSubmissions: nextLkpd,
+    evaluationSubmissions: nextEval,
+    latsolSubmissions: nextLatsol,
+    reflections: nextReflections
   };
+}
 
-  const deletedUserSet = new Set(state.deletedUserIds);
-  const excludedRekapSet = new Set(state.excludedRekapUserIds);
-  const rekapStudents = state.users.filter(
-    u => u.role === 'siswa' && !deletedUserSet.has(u.id) && !excludedRekapSet.has(u.id)
-  );
-
-  const antiCheatIncidents = [
-    ...state.evaluationSubmissions.filter(s => (s.antiCheat?.switchCount || 0) > 0),
-    ...state.lkpdSubmissions.filter(s => (s.antiCheat?.switchCount || 0) > 0),
-    ...state.latsolSubmissions.filter(s => (s.antiCheat?.switchCount || 0) > 0)
-  ];
-
-  assert.deepEqual(rekapStudents.map(s => s.id), ['std_1'], 'Only non-deleted, non-excluded students remain in Rekap Excel');
-  assert.equal(antiCheatIncidents.length, 0, 'Audit Integritas Ujian has zero lingering incidents after deletion');
-});
-
-function applyRemoteMetaSnapshot(state, meta, isRecentLocalWrite) {
+function applyRemoteMetaSnapshot(state, meta) {
   const allDeletedUsers = Array.from(new Set([...(state.deletedUserIds || []), ...(meta.deletedUserIds || [])]));
   const allDeletedLkpd = Array.from(new Set([...(state.deletedLkpdSubmissionIds || []), ...(meta.deletedLkpdSubmissionIds || [])]));
   const allDeletedEval = Array.from(new Set([...(state.deletedEvaluationSubmissionIds || []), ...(meta.deletedEvaluationSubmissionIds || [])]));
   const allDeletedLatsol = Array.from(new Set([...(state.deletedLatsolSubmissionIds || []), ...(meta.deletedLatsolSubmissionIds || [])]));
 
   const deletedUsersSet = new Set(allDeletedUsers);
-  const lkpdBanned = new Set(allDeletedLkpd);
-  const evalBanned = new Set(allDeletedEval);
-  const latsolBanned = new Set(allDeletedLatsol);
-
   const userMap = new Map();
   for (const u of meta.users || []) {
     if (u?.id && !deletedUsersSet.has(u.id)) userMap.set(u.id, u);
@@ -123,33 +71,65 @@ function applyRemoteMetaSnapshot(state, meta, isRecentLocalWrite) {
     if (u?.id && !deletedUsersSet.has(u.id) && !userMap.has(u.id)) userMap.set(u.id, u);
   }
 
-  const localContentTime = state.contentUpdatedAt || 0;
-  const remoteContentTime = typeof meta.contentUpdatedAt === 'number' ? meta.contentUpdatedAt : 0;
-  let resolvedExcludedRekap = state.excludedRekapUserIds || [];
-  let resolvedContentTime = localContentTime;
-  if (Array.isArray(meta.excludedRekapUserIds)) {
-    if (remoteContentTime > localContentTime || (!isRecentLocalWrite && remoteContentTime >= localContentTime)) {
-      resolvedExcludedRekap = meta.excludedRekapUserIds;
-      resolvedContentTime = Math.max(localContentTime, remoteContentTime);
-    }
-  }
-
-  return {
+  return purgeDeletedUsersHistory({
     ...state,
     users: Array.from(userMap.values()),
     deletedUserIds: allDeletedUsers,
     deletedLkpdSubmissionIds: allDeletedLkpd,
     deletedEvaluationSubmissionIds: allDeletedEval,
-    deletedLatsolSubmissionIds: allDeletedLatsol,
-    excludedRekapUserIds: resolvedExcludedRekap,
-    contentUpdatedAt: resolvedContentTime,
-    lkpdSubmissions: (state.lkpdSubmissions || []).filter(s => !s?.id || !lkpdBanned.has(s.id)),
-    evaluationSubmissions: (state.evaluationSubmissions || []).filter(s => !s?.id || !evalBanned.has(s.id)),
-    latsolSubmissions: (state.latsolSubmissions || []).filter(s => !s?.id || !latsolBanned.has(s.id))
-  };
+    deletedLatsolSubmissionIds: allDeletedLatsol
+  });
 }
 
-test('Cross-Device Meta Poll: Device 2 purges deleted users, LKPD, Evaluasi, Latsol, and updates Rekap exclusion', () => {
+test('Admin Account Cascade Delete: Deleting student removes LKPD, Evaluasi, Latsol, Refleksi, Rekap, and Anti-Cheat', () => {
+  const initialState = {
+    users: [
+      { id: 'std_1', name: 'Aisyah', role: 'siswa' },
+      { id: 'std_2', name: 'Budi', role: 'siswa' }
+    ],
+    deletedUserIds: ['std_2'],
+    deletedLkpdSubmissionIds: [],
+    deletedEvaluationSubmissionIds: [],
+    deletedLatsolSubmissionIds: [],
+    lkpdSubmissions: [
+      { id: 'sub_1', studentId: 'std_1', studentName: 'Aisyah', antiCheat: { switchCount: 0, totalLeaveSeconds: 0 } },
+      { id: 'sub_2', studentId: 'std_2', studentName: 'Budi', antiCheat: { switchCount: 3, totalLeaveSeconds: 18 } },
+      { lkpdSubmissions: {} } // malformed legacy entry without studentId
+    ],
+    evaluationSubmissions: [
+      { id: 'eval_1', studentId: 'std_1', studentName: 'Aisyah', score: 95, antiCheat: { switchCount: 0, totalLeaveSeconds: 0 } },
+      { id: 'eval_2', studentId: 'std_2', studentName: 'Budi', score: 60, antiCheat: { switchCount: 4, totalLeaveSeconds: 25 } }
+    ],
+    latsolSubmissions: [
+      { id: 'lat_1', studentId: 'std_1', studentName: 'Aisyah', score: 90, antiCheat: { switchCount: 0, totalLeaveSeconds: 0 } },
+      { id: 'lat_2', studentId: 'std_2', studentName: 'Budi', score: 50, antiCheat: { switchCount: 2, totalLeaveSeconds: 12 } }
+    ],
+    reflections: [
+      { id: 'ref_1', studentId: 'std_1', studentName: 'Aisyah' },
+      { id: 'ref_2', studentId: 'std_2', studentName: 'Budi' }
+    ]
+  };
+
+  const cleaned = purgeDeletedUsersHistory(initialState);
+
+  assert.deepEqual(cleaned.users.map(u => u.id), ['std_1']);
+  assert.deepEqual(cleaned.lkpdSubmissions.map(s => s.id), ['sub_1']);
+  assert.deepEqual(cleaned.evaluationSubmissions.map(s => s.id), ['eval_1']);
+  assert.deepEqual(cleaned.latsolSubmissions.map(s => s.id), ['lat_1']);
+  assert.deepEqual(cleaned.reflections.map(r => r.id), ['ref_1']);
+  assert.ok(cleaned.deletedLkpdSubmissionIds.includes('sub_2'));
+  assert.ok(cleaned.deletedEvaluationSubmissionIds.includes('eval_2'));
+  assert.ok(cleaned.deletedLatsolSubmissionIds.includes('lat_2'));
+
+  const antiCheatIncidents = [
+    ...cleaned.evaluationSubmissions.filter(s => (s.antiCheat?.switchCount || 0) > 0),
+    ...cleaned.lkpdSubmissions.filter(s => (s.antiCheat?.switchCount || 0) > 0),
+    ...cleaned.latsolSubmissions.filter(s => (s.antiCheat?.switchCount || 0) > 0)
+  ];
+  assert.equal(antiCheatIncidents.length, 0, 'No lingering Anti-Cheat incidents remain for deleted student');
+});
+
+test('Cross-Device Meta Poll: Device 2 automatically purges all Guru history when Device 1 deletes student account', () => {
   const device2State = {
     users: [
       { id: 'std_1', name: 'Aisyah', role: 'siswa' },
@@ -159,8 +139,6 @@ test('Cross-Device Meta Poll: Device 2 purges deleted users, LKPD, Evaluasi, Lat
     deletedLkpdSubmissionIds: [],
     deletedEvaluationSubmissionIds: [],
     deletedLatsolSubmissionIds: [],
-    excludedRekapUserIds: [],
-    contentUpdatedAt: 1000,
     lkpdSubmissions: [
       { id: 'sub_1', studentId: 'std_1', studentName: 'Aisyah' },
       { id: 'sub_2', studentId: 'std_2', studentName: 'Budi' }
@@ -170,52 +148,65 @@ test('Cross-Device Meta Poll: Device 2 purges deleted users, LKPD, Evaluasi, Lat
     ],
     latsolSubmissions: [
       { id: 'lat_2', studentId: 'std_2', studentName: 'Budi' }
+    ],
+    reflections: [
+      { id: 'ref_2', studentId: 'std_2', studentName: 'Budi' }
     ]
   };
 
+  // Even if Device 2 ONLY receives deletedUserIds in the 7KB poll, all history of std_2 is purged!
   const cloudMetaFromDevice1 = {
     users: [{ id: 'std_1', name: 'Aisyah', role: 'siswa' }],
     deletedUserIds: ['std_2'],
-    deletedLkpdSubmissionIds: ['sub_2'],
-    deletedEvaluationSubmissionIds: ['eval_2'],
-    deletedLatsolSubmissionIds: ['lat_2'],
-    excludedRekapUserIds: ['std_1'],
-    contentUpdatedAt: 2000
+    deletedLkpdSubmissionIds: [],
+    deletedEvaluationSubmissionIds: [],
+    deletedLatsolSubmissionIds: []
   };
 
-  const updated = applyRemoteMetaSnapshot(device2State, cloudMetaFromDevice1, false);
+  const updated = applyRemoteMetaSnapshot(device2State, cloudMetaFromDevice1);
   assert.deepEqual(updated.users.map(u => u.id), ['std_1']);
   assert.deepEqual(updated.lkpdSubmissions.map(s => s.id), ['sub_1']);
   assert.equal(updated.evaluationSubmissions.length, 0);
   assert.equal(updated.latsolSubmissions.length, 0);
-  assert.deepEqual(updated.excludedRekapUserIds, ['std_1']);
+  assert.equal(updated.reflections.length, 0);
 });
 
-test('Cross-Device Meta Poll: Recent local write on Device 2 is not reverted by stale cloud excludedRekapUserIds', () => {
-  const device2State = {
-    users: [{ id: 'std_1', name: 'Aisyah', role: 'siswa' }],
-    deletedUserIds: [],
-    deletedLkpdSubmissionIds: ['sub_local_deleted'],
-    deletedEvaluationSubmissionIds: [],
-    deletedLatsolSubmissionIds: [],
-    excludedRekapUserIds: ['std_1'],
-    contentUpdatedAt: 5000,
-    lkpdSubmissions: [],
-    evaluationSubmissions: [],
-    latsolSubmissions: []
+test('New Device Deletion Sync: Device 3 deleting student C never resurrects student B deleted on Device 1', () => {
+  const cloudAfterDevice1 = {
+    users: [
+      { id: 'std_1', name: 'Aisyah', role: 'siswa' },
+      { id: 'std_3', name: 'Citra', role: 'siswa' }
+    ],
+    deletedUserIds: ['std_2'],
+    deletedLkpdSubmissionIds: ['sub_2'],
+    deletedEvaluationSubmissionIds: ['eval_2'],
+    deletedLatsolSubmissionIds: []
   };
 
-  const staleCloudMeta = {
-    users: [{ id: 'std_1', name: 'Aisyah', role: 'siswa' }],
-    deletedUserIds: [],
-    deletedLkpdSubmissionIds: [],
+  // Device 3 had stale cache containing std_2, and just deleted std_3 locally
+  const device3StaleState = {
+    users: [
+      { id: 'std_1', name: 'Aisyah', role: 'siswa' },
+      { id: 'std_2', name: 'Budi', role: 'siswa' }
+    ],
+    deletedUserIds: ['std_3'],
+    deletedLkpdSubmissionIds: ['sub_3'],
     deletedEvaluationSubmissionIds: [],
     deletedLatsolSubmissionIds: [],
-    excludedRekapUserIds: [],
-    contentUpdatedAt: 4000
+    lkpdSubmissions: [
+      { id: 'sub_1', studentId: 'std_1', studentName: 'Aisyah' },
+      { id: 'sub_2', studentId: 'std_2', studentName: 'Budi' }
+    ],
+    evaluationSubmissions: [
+      { id: 'eval_2', studentId: 'std_2', studentName: 'Budi' }
+    ],
+    latsolSubmissions: [],
+    reflections: []
   };
 
-  const updated = applyRemoteMetaSnapshot(device2State, staleCloudMeta, true);
-  assert.deepEqual(updated.deletedLkpdSubmissionIds, ['sub_local_deleted']);
-  assert.deepEqual(updated.excludedRekapUserIds, ['std_1']);
+  const mergedForUpload = applyRemoteMetaSnapshot(device3StaleState, cloudAfterDevice1);
+  assert.deepEqual(mergedForUpload.users.map(u => u.id), ['std_1']);
+  assert.deepEqual(mergedForUpload.deletedUserIds.sort(), ['std_2', 'std_3']);
+  assert.deepEqual(mergedForUpload.lkpdSubmissions.map(s => s.id), ['sub_1']);
+  assert.equal(mergedForUpload.evaluationSubmissions.length, 0);
 });

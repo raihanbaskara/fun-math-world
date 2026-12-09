@@ -52,6 +52,7 @@ export const AdminUsers: React.FC<{
   const [showAllPasswords, setShowAllPasswords] = useState(false);
   const [passwordVisibilityMap, setPasswordVisibilityMap] = useState<{ [userId: string]: boolean }>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
 
   const users = dbState.users || [];
   const pendingCount = users.filter(u => u.role === 'siswa' && u.isApproved !== true).length;
@@ -152,12 +153,28 @@ export const AdminUsers: React.FC<{
   };
 
   const handleDeleteUser = async (userId: string) => {
+    if (deletingUserId) return;
     soundService.click();
-    if (confirm('Apakah Anda yakin ingin menghapus akun pengguna ini secara permanen dari sistem?')) {
-      await storageService.removeUser(userId);
-      setDbState(storageService.getState());
-      soundService.success();
-      showToast('Akun pengguna berhasil dihapus.', 'info');
+    const targetUser = users.find(u => u.id === userId);
+    const confirmMsg = targetUser?.role === 'siswa'
+      ? `Hapus akun siswa "${targetUser.name}" secara permanen?\n\nSeluruh riwayat nilai siswa ini di Portal Guru (LKPD, Evaluasi, Latihan Soal, Rekap Nilai Excel, Anti-Cheat, dan Refleksi) juga akan otomatis terhapus di semua perangkat.`
+      : 'Apakah Anda yakin ingin menghapus akun pengguna ini secara permanen dari sistem?';
+
+    if (confirm(confirmMsg)) {
+      setDeletingUserId(userId);
+      try {
+        await storageService.removeUser(userId);
+        setDbState({ ...storageService.getState() });
+        soundService.success();
+        showToast(
+          targetUser?.role === 'siswa'
+            ? `Akun ${targetUser.name} beserta seluruh riwayat nilainya di Portal Guru berhasil dihapus & disinkronkan.`
+            : 'Akun pengguna berhasil dihapus & disinkronkan.',
+          'info'
+        );
+      } finally {
+        setDeletingUserId(null);
+      }
     }
   };
 
@@ -421,12 +438,13 @@ export const AdminUsers: React.FC<{
                       {u.id !== currentUser.id && (
                         <button
                           type="button"
+                          disabled={deletingUserId === u.id}
                           onClick={() => handleDeleteUser(u.id)}
-                          className="text-xs font-mono font-black text-rose-950 bg-rose-100 hover:bg-rose-200 border-2 border-slate-950 px-2.5 py-1.5 rounded-xl transition-all shadow-[2px_2px_0px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 cursor-pointer flex items-center gap-1"
-                          title="Hapus Akun"
+                          className="text-xs font-mono font-black text-rose-950 bg-rose-100 hover:bg-rose-200 disabled:opacity-50 border-2 border-slate-950 px-2.5 py-1.5 rounded-xl transition-all shadow-[2px_2px_0px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 cursor-pointer flex items-center gap-1"
+                          title="Hapus Akun & Seluruh Riwayatnya"
                         >
                           <Trash2 size={13} className="text-rose-700" />
-                          <span>Hapus</span>
+                          <span>{deletingUserId === u.id ? 'Menghapus...' : 'Hapus'}</span>
                         </button>
                       )}
                     </div>

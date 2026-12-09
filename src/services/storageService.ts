@@ -972,10 +972,65 @@ function usersSnapshotEqual(a?: User[], b?: User[]): boolean {
   return true;
 }
 
+export function purgeDeletedUsersHistory(state: DatabaseState): DatabaseState {
+  const deletedUserSet = new Set(state.deletedUserIds || []);
+  const deletedLkpdSet = new Set(state.deletedLkpdSubmissionIds || []);
+  const deletedEvalSet = new Set(state.deletedEvaluationSubmissionIds || []);
+  const deletedLatsolSet = new Set(state.deletedLatsolSubmissionIds || []);
+
+  const nextUsers = (state.users || []).filter(u => u?.id && !deletedUserSet.has(u.id));
+
+  const nextLkpd = (state.lkpdSubmissions || []).filter(s => {
+    if (!s || !s.studentId) return false;
+    if (deletedUserSet.has(s.studentId) || (s.id && deletedLkpdSet.has(s.id))) {
+      if (s.id) deletedLkpdSet.add(s.id);
+      return false;
+    }
+    return true;
+  });
+
+  const nextEval = (state.evaluationSubmissions || []).filter(s => {
+    if (!s || !s.studentId) return false;
+    if (deletedUserSet.has(s.studentId) || (s.id && deletedEvalSet.has(s.id))) {
+      if (s.id) deletedEvalSet.add(s.id);
+      return false;
+    }
+    return true;
+  });
+
+  const nextLatsol = (state.latsolSubmissions || []).filter(s => {
+    if (!s || !s.studentId) return false;
+    if (deletedUserSet.has(s.studentId) || (s.id && deletedLatsolSet.has(s.id))) {
+      if (s.id) deletedLatsolSet.add(s.id);
+      return false;
+    }
+    return true;
+  });
+
+  const nextReflections = (state.reflections || []).filter(r => {
+    if (!r) return false;
+    if (r.studentId && deletedUserSet.has(r.studentId)) return false;
+    return true;
+  });
+
+  return {
+    ...state,
+    users: nextUsers,
+    deletedLkpdSubmissionIds: Array.from(deletedLkpdSet),
+    deletedEvaluationSubmissionIds: Array.from(deletedEvalSet),
+    deletedLatsolSubmissionIds: Array.from(deletedLatsolSet),
+    excludedRekapUserIds: [],
+    lkpdSubmissions: nextLkpd,
+    evaluationSubmissions: nextEval,
+    latsolSubmissions: nextLatsol,
+    reflections: nextReflections
+  };
+}
+
 export function applyRemoteMetaToState(
   state: DatabaseState,
   meta: RemoteMetaRow,
-  isRecentLocalWrite: boolean
+  _isRecentLocalWrite: boolean
 ): { nextState: DatabaseState; changed: boolean } {
   const remoteUsers = Array.isArray(meta.users) ? meta.users : [];
   const remoteDeletedUsers = Array.isArray(meta.deletedUserIds) ? meta.deletedUserIds : [];
@@ -990,54 +1045,28 @@ export function applyRemoteMetaToState(
 
   const mergedUsers = mergeUsersList(state.users || [], remoteUsers, allDeletedUsers);
 
-  const lkpdBanned = new Set(allDeletedLkpd);
-  const evalBanned = new Set(allDeletedEval);
-  const latsolBanned = new Set(allDeletedLatsol);
-
-  const filteredLkpd = (state.lkpdSubmissions || []).filter(s => !s?.id || !lkpdBanned.has(s.id));
-  const filteredEval = (state.evaluationSubmissions || []).filter(s => !s?.id || !evalBanned.has(s.id));
-  const filteredLatsol = (state.latsolSubmissions || []).filter(s => !s?.id || !latsolBanned.has(s.id));
-
-  const localContentTime = state.contentUpdatedAt || 0;
-  const remoteContentTime = typeof meta.contentUpdatedAt === 'number' ? meta.contentUpdatedAt : 0;
-  let resolvedExcludedRekap = state.excludedRekapUserIds || [];
-  let resolvedContentTime = localContentTime;
-
-  if (Array.isArray(meta.excludedRekapUserIds)) {
-    if (remoteContentTime > localContentTime || (!isRecentLocalWrite && remoteContentTime >= localContentTime)) {
-      resolvedExcludedRekap = meta.excludedRekapUserIds;
-      resolvedContentTime = Math.max(localContentTime, remoteContentTime);
-    }
-  }
+  const purged = purgeDeletedUsersHistory({
+    ...state,
+    users: mergedUsers,
+    deletedUserIds: allDeletedUsers,
+    deletedLkpdSubmissionIds: allDeletedLkpd,
+    deletedEvaluationSubmissionIds: allDeletedEval,
+    deletedLatsolSubmissionIds: allDeletedLatsol
+  });
 
   const changed =
-    !usersSnapshotEqual(state.users, mergedUsers) ||
-    !stringListEqual(state.deletedUserIds, allDeletedUsers) ||
-    !stringListEqual(state.deletedLkpdSubmissionIds, allDeletedLkpd) ||
-    !stringListEqual(state.deletedEvaluationSubmissionIds, allDeletedEval) ||
-    !stringListEqual(state.deletedLatsolSubmissionIds, allDeletedLatsol) ||
-    !stringListEqual(state.excludedRekapUserIds, resolvedExcludedRekap) ||
-    filteredLkpd.length !== (state.lkpdSubmissions || []).length ||
-    filteredEval.length !== (state.evaluationSubmissions || []).length ||
-    filteredLatsol.length !== (state.latsolSubmissions || []).length;
+    !usersSnapshotEqual(state.users, purged.users) ||
+    !stringListEqual(state.deletedUserIds, purged.deletedUserIds) ||
+    !stringListEqual(state.deletedLkpdSubmissionIds, purged.deletedLkpdSubmissionIds) ||
+    !stringListEqual(state.deletedEvaluationSubmissionIds, purged.deletedEvaluationSubmissionIds) ||
+    !stringListEqual(state.deletedLatsolSubmissionIds, purged.deletedLatsolSubmissionIds) ||
+    (state.excludedRekapUserIds?.length || 0) > 0 ||
+    (purged.lkpdSubmissions || []).length !== (state.lkpdSubmissions || []).length ||
+    (purged.evaluationSubmissions || []).length !== (state.evaluationSubmissions || []).length ||
+    (purged.latsolSubmissions || []).length !== (state.latsolSubmissions || []).length ||
+    (purged.reflections || []).length !== (state.reflections || []).length;
 
-  const nextState: DatabaseState = changed
-    ? {
-        ...state,
-        users: mergedUsers,
-        deletedUserIds: allDeletedUsers,
-        deletedLkpdSubmissionIds: allDeletedLkpd,
-        deletedEvaluationSubmissionIds: allDeletedEval,
-        deletedLatsolSubmissionIds: allDeletedLatsol,
-        excludedRekapUserIds: resolvedExcludedRekap,
-        contentUpdatedAt: resolvedContentTime,
-        lkpdSubmissions: filteredLkpd,
-        evaluationSubmissions: filteredEval,
-        latsolSubmissions: filteredLatsol
-      }
-    : state;
-
-  return { nextState, changed };
+  return { nextState: changed ? purged : state, changed };
 }
 
 function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
@@ -1208,20 +1237,10 @@ class StorageService {
           }
 
           if (data.type === 'user_deleted' && data.userId) {
-            this.state.deletedUserIds = Array.from(new Set([...(this.state.deletedUserIds || []), data.userId]));
-            this.state.users = this.state.users.filter(u => u.id !== data.userId);
-            this.safeSaveToLocalStorage(this.state);
-            this.notify();
-            return;
-          }
-
-          if (data.type === 'submission_deleted' && data.kind && data.submissionId) {
-            this.applySubmissionDeletionLocally(data.kind, data.submissionId, data.studentId, data.excludeFromRekap, data.purgedLatsolIds);
-            return;
-          }
-
-          if (data.type === 'rekap_restored' && data.studentId) {
-            this.state.excludedRekapUserIds = (this.state.excludedRekapUserIds || []).filter(id => id !== data.studentId);
+            this.state = purgeDeletedUsersHistory({
+              ...this.state,
+              deletedUserIds: Array.from(new Set([...(this.state.deletedUserIds || []), data.userId]))
+            });
             this.safeSaveToLocalStorage(this.state);
             this.notify();
             return;
@@ -1301,30 +1320,10 @@ class StorageService {
           (eventPayload: any) => {
             const userId = eventPayload?.payload?.userId;
             if (userId) {
-              this.state.deletedUserIds = Array.from(new Set([...(this.state.deletedUserIds || []), userId]));
-              this.state.users = this.state.users.filter(u => u.id !== userId);
-              this.safeSaveToLocalStorage(this.state);
-              this.notify();
-            }
-          }
-        )
-        .on(
-          'broadcast',
-          { event: 'submission_deleted' },
-          (eventPayload: any) => {
-            const p = eventPayload?.payload;
-            if (p?.kind && p?.submissionId) {
-              this.applySubmissionDeletionLocally(p.kind, p.submissionId, p.studentId, p.excludeFromRekap, p.purgedLatsolIds);
-            }
-          }
-        )
-        .on(
-          'broadcast',
-          { event: 'rekap_restored' },
-          (eventPayload: any) => {
-            const studentId = eventPayload?.payload?.studentId;
-            if (studentId) {
-              this.state.excludedRekapUserIds = (this.state.excludedRekapUserIds || []).filter(id => id !== studentId);
+              this.state = purgeDeletedUsersHistory({
+                ...this.state,
+                deletedUserIds: Array.from(new Set([...(this.state.deletedUserIds || []), userId]))
+              });
               this.safeSaveToLocalStorage(this.state);
               this.notify();
             }
@@ -1480,7 +1479,7 @@ class StorageService {
       ? ensureMaterialsHaveUrl(remoteState.materials?.length ? remoteState.materials : (this.state.materials?.length ? this.state.materials : defaultDatabaseState.materials))
       : ensureMaterialsHaveUrl(this.state.materials?.length ? this.state.materials : (remoteState.materials?.length ? remoteState.materials : defaultDatabaseState.materials));
 
-    this.state = sanitizeBannedSubtitles(this.sanitizeStudentProgress({
+    this.state = purgeDeletedUsersHistory(sanitizeBannedSubtitles(this.sanitizeStudentProgress({
       ...defaultDatabaseState,
       ...remoteState,
       activeLkpdId: resolvedActiveLkpdId,
@@ -1493,9 +1492,7 @@ class StorageService {
       deletedLkpdSubmissionIds: currentDeletedLkpd,
       deletedEvaluationSubmissionIds: currentDeletedEval,
       deletedLatsolSubmissionIds: currentDeletedLatsol,
-      excludedRekapUserIds: useRemoteContent
-        ? (remoteState.excludedRekapUserIds ?? this.state.excludedRekapUserIds ?? [])
-        : (this.state.excludedRekapUserIds ?? remoteState.excludedRekapUserIds ?? []),
+      excludedRekapUserIds: [],
       lkpdSubmissions: mergedLkpdSub,
       latsolSubmissions: mergedLatsolSub,
       evaluationSubmissions: mergedEvalSub,
@@ -1505,7 +1502,7 @@ class StorageService {
       lkpdList: resolvedLkpdList,
       schedules: defaultDatabaseState.schedules,
       reflections: remoteState.reflections || defaultDatabaseState.reflections,
-    }));
+    })));
     this.safeSaveToLocalStorage(this.state);
     this.notify();
   }
@@ -1775,7 +1772,7 @@ class StorageService {
         reflections: parsed.reflections?.length ? parsed.reflections : defaultDatabaseState.reflections
       };
 
-      const sanitized = sanitizeBannedSubtitles(this.sanitizeStudentProgress(merged));
+      const sanitized = purgeDeletedUsersHistory(sanitizeBannedSubtitles(this.sanitizeStudentProgress(merged)));
       this.safeSaveToLocalStorage(sanitized);
       return sanitized;
     } catch {
@@ -1837,8 +1834,10 @@ class StorageService {
 
   public async removeUser(userId: string): Promise<void> {
     const updatedDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), userId]));
-    this.state.deletedUserIds = updatedDeleted;
-    this.state.users = this.state.users.filter(u => u.id !== userId);
+    this.state = purgeDeletedUsersHistory({
+      ...this.state,
+      deletedUserIds: updatedDeleted
+    });
     this.safeSaveToLocalStorage(this.state);
     this.notify();
 
@@ -1858,89 +1857,12 @@ class StorageService {
     // 2. Broadcast via Supabase Realtime (with redundant pulses)
     this.sendRealtimeBroadcast('user_deleted', { userId });
 
-    // 3. Persist deletion & tombstone to Supabase via fast serialized sync with automatic retry
+    // 3. Persist deletion, cascaded history cleanup, & tombstone to Supabase via fast serialized sync with automatic retry
     const syncPromise = this.enqueueCloudSync();
     await Promise.race([
       syncPromise,
       new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
     ]);
-  }
-
-  private applySubmissionDeletionLocally(
-    kind: 'lkpd' | 'evaluasi' | 'latsol',
-    submissionId: string,
-    studentId?: string,
-    excludeFromRekap?: boolean,
-    purgedLatsolIds?: string[]
-  ): void {
-    if (kind === 'lkpd') {
-      this.state.deletedLkpdSubmissionIds = Array.from(new Set([...(this.state.deletedLkpdSubmissionIds || []), submissionId]));
-      this.state.lkpdSubmissions = (this.state.lkpdSubmissions || []).filter(s => s.id !== submissionId);
-      if (studentId) {
-        const user = this.state.users.find(u => u.id === studentId);
-        if (user && user.progress) {
-          const totalLkpd = Math.max(this.state.lkpdList?.length || 1, 1);
-          const remaining = this.state.lkpdSubmissions.filter(s => s.studentId === studentId).length;
-          user.progress.lkpd = remaining > 0 ? Math.min(100, Math.round((remaining / totalLkpd) * 100)) : 0;
-        }
-      }
-    } else if (kind === 'evaluasi') {
-      this.state.deletedEvaluationSubmissionIds = Array.from(new Set([...(this.state.deletedEvaluationSubmissionIds || []), submissionId]));
-      this.state.evaluationSubmissions = (this.state.evaluationSubmissions || []).filter(s => s.id !== submissionId);
-      if (studentId) {
-        const user = this.state.users.find(u => u.id === studentId);
-        if (user && user.progress) {
-          const remaining = this.state.evaluationSubmissions.find(s => s.studentId === studentId);
-          user.progress.evaluasi = remaining ? (remaining.teacherScore ?? remaining.score ?? 0) : 0;
-        }
-      }
-    } else if (kind === 'latsol') {
-      this.state.deletedLatsolSubmissionIds = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), submissionId]));
-      this.state.latsolSubmissions = (this.state.latsolSubmissions || []).filter(s => s.id !== submissionId);
-      if (studentId) {
-        const user = this.state.users.find(u => u.id === studentId);
-        if (user && user.progress) {
-          const remaining = this.state.latsolSubmissions.filter(s => s.studentId === studentId);
-          user.progress.latsol = remaining.length > 0
-            ? Math.round(remaining.reduce((acc, s) => acc + (s.score || 0), 0) / remaining.length)
-            : 0;
-        }
-      }
-    }
-
-    if (purgedLatsolIds && purgedLatsolIds.length > 0) {
-      this.state.deletedLatsolSubmissionIds = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), ...purgedLatsolIds]));
-      const purgeSet = new Set(purgedLatsolIds);
-      this.state.latsolSubmissions = (this.state.latsolSubmissions || []).filter(s => !purgeSet.has(s.id));
-    }
-
-    if (excludeFromRekap && studentId) {
-      this.state.excludedRekapUserIds = Array.from(new Set([...(this.state.excludedRekapUserIds || []), studentId]));
-      this.state.contentUpdatedAt = Date.now();
-    }
-
-    this.safeSaveToLocalStorage(this.state);
-    this.notify();
-  }
-
-  private broadcastSubmissionDeleted(
-    kind: 'lkpd' | 'evaluasi' | 'latsol',
-    submissionId: string,
-    studentId?: string,
-    excludeFromRekap?: boolean,
-    purgedLatsolIds?: string[]
-  ): void {
-    const payload = { kind, submissionId, studentId, excludeFromRekap, purgedLatsolIds };
-    try {
-      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-        if (!this.localBroadcastChannel) {
-          this.localBroadcastChannel = new BroadcastChannel('fmw_session_sync');
-        }
-        this.localBroadcastChannel.postMessage({ type: 'submission_deleted', ...payload });
-      }
-    } catch {}
-
-    this.sendRealtimeBroadcast('submission_deleted', payload);
   }
 
   private scheduleCloudRetry(): void {
@@ -1991,84 +1913,6 @@ class StorageService {
     };
 
     return runLoop();
-  }
-
-  public async removeLkpdSubmission(
-    submissionId: string,
-    options?: { excludeFromRekap?: boolean; purgeStudentAntiCheat?: boolean }
-  ): Promise<boolean> {
-    const target = (this.state.lkpdSubmissions || []).find(s => s.id === submissionId);
-    const studentId = target?.studentId;
-    const purgedLatsolIds = (options?.purgeStudentAntiCheat && studentId)
-      ? (this.state.latsolSubmissions || [])
-          .filter(s => s.studentId === studentId && (s.antiCheat?.switchCount || 0) > 0)
-          .map(s => s.id)
-      : [];
-
-    this.applySubmissionDeletionLocally('lkpd', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
-    this.broadcastSubmissionDeleted('lkpd', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
-    const syncPromise = this.enqueueCloudSync();
-    return Promise.race([
-      syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
-    ]);
-  }
-
-  public async removeEvaluationSubmission(
-    submissionId: string,
-    options?: { excludeFromRekap?: boolean; purgeStudentAntiCheat?: boolean }
-  ): Promise<boolean> {
-    const target = (this.state.evaluationSubmissions || []).find(s => s.id === submissionId);
-    const studentId = target?.studentId;
-    const purgedLatsolIds = (options?.purgeStudentAntiCheat && studentId)
-      ? (this.state.latsolSubmissions || [])
-          .filter(s => s.studentId === studentId && (s.antiCheat?.switchCount || 0) > 0)
-          .map(s => s.id)
-      : [];
-
-    this.applySubmissionDeletionLocally('evaluasi', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
-    this.broadcastSubmissionDeleted('evaluasi', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
-    const syncPromise = this.enqueueCloudSync();
-    return Promise.race([
-      syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
-    ]);
-  }
-
-  public async removeLatsolSubmission(submissionId: string): Promise<boolean> {
-    const target = (this.state.latsolSubmissions || []).find(s => s.id === submissionId);
-    const studentId = target?.studentId;
-    this.applySubmissionDeletionLocally('latsol', submissionId, studentId, false);
-    this.broadcastSubmissionDeleted('latsol', submissionId, studentId, false);
-    const syncPromise = this.enqueueCloudSync();
-    return Promise.race([
-      syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
-    ]);
-  }
-
-  public async restoreStudentToRekap(studentId: string): Promise<boolean> {
-    this.state.excludedRekapUserIds = (this.state.excludedRekapUserIds || []).filter(id => id !== studentId);
-    this.state.contentUpdatedAt = Date.now();
-    this.safeSaveToLocalStorage(this.state);
-    this.notify();
-
-    try {
-      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
-        if (!this.localBroadcastChannel) {
-          this.localBroadcastChannel = new BroadcastChannel('fmw_session_sync');
-        }
-        this.localBroadcastChannel.postMessage({ type: 'rekap_restored', studentId });
-      }
-    } catch {}
-
-    this.sendRealtimeBroadcast('rekap_restored', { studentId });
-
-    const syncPromise = this.enqueueCloudSync();
-    return Promise.race([
-      syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
-    ]);
   }
 
   public updateEvaluationDuration(minutes: number): void {
@@ -2193,7 +2037,7 @@ class StorageService {
           const preferCloudContent = cloudContentTime > localContentTime;
           const resolvedContentUpdatedAt = Math.max(localContentTime, cloudContentTime);
 
-          stateToSave = {
+          stateToSave = purgeDeletedUsersHistory({
             ...this.state,
             activeLkpdId: resolvedActiveLkpdId,
             lkpdUpdatedAt: resolvedLkpdUpdatedAt,
@@ -2218,13 +2062,11 @@ class StorageService {
             deletedLkpdSubmissionIds: currentDeletedLkpd,
             deletedEvaluationSubmissionIds: currentDeletedEval,
             deletedLatsolSubmissionIds: currentDeletedLatsol,
-            excludedRekapUserIds: preferCloudContent
-              ? (cloudData.data.excludedRekapUserIds ?? this.state.excludedRekapUserIds ?? [])
-              : (this.state.excludedRekapUserIds ?? cloudData.data.excludedRekapUserIds ?? []),
+            excludedRekapUserIds: [],
             lkpdSubmissions: mergedLkpd,
             latsolSubmissions: mergedLatsol,
             evaluationSubmissions: mergedEval
-          };
+          });
           this.state = stateToSave;
           this.safeSaveToLocalStorage(this.state);
           this.notify();
@@ -2234,7 +2076,7 @@ class StorageService {
         }
       }
 
-      stateToSave = pruneHeavyBlobs(sanitizeBannedSubtitles(stateToSave));
+      stateToSave = purgeDeletedUsersHistory(pruneHeavyBlobs(sanitizeBannedSubtitles(stateToSave)));
       const writeIso = new Date().toISOString();
       this.lastLocalWriteAt = Date.now();
 

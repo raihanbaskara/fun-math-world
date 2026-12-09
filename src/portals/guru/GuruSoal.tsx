@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
-import { DeleteRecordModal } from '@/components/ui/DeleteRecordModal';
 import { storageService } from '@/services/storageService';
 import { soundService } from '@/services/soundService';
 import { renderFormattedMathText } from '@/components/ui/fraction';
@@ -28,8 +27,7 @@ import {
   ImageIcon,
   Maximize2,
   Search,
-  Filter,
-  UserX
+  Filter
 } from 'lucide-react';
 
 export const GuruSoal: React.FC<{
@@ -39,9 +37,6 @@ export const GuruSoal: React.FC<{
   const [activeTab, setActiveTab] = useState<'submissions' | 'bank'>('submissions');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('all');
-  const [accountFilter, setAccountFilter] = useState<'all' | 'deleted_account'>('all');
-  const [subToDelete, setSubToDelete] = useState<EvaluationSubmission | null>(null);
-  const [isDeletingSub, setIsDeletingSub] = useState<boolean>(false);
 
   // Question Management State
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -123,37 +118,14 @@ export const GuruSoal: React.FC<{
   const questions = dbState.evaluationQuestions || [];
   const submissions = dbState.evaluationSubmissions || [];
   const students = dbState.users?.filter(u => u.role === 'siswa') || [];
-  const activeUserIdSet = new Set((dbState.users || []).map(u => u.id));
-  const deletedAccountSubCount = submissions.filter(s => !activeUserIdSet.has(s.studentId)).length;
 
   // Filter submissions
   const filteredSubmissions = submissions.filter(sub => {
     const matchesSearch = sub.studentName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (sub.studentClass || '').toLowerCase().includes(searchQuery.toLowerCase());
     const matchesClass = selectedClass === 'all' || (sub.studentClass || 'Kelas 7-A') === selectedClass;
-    const matchesAccount = accountFilter === 'all' || !activeUserIdSet.has(sub.studentId);
-    return matchesSearch && matchesClass && matchesAccount;
+    return matchesSearch && matchesClass;
   });
-
-  const handleConfirmDeleteSubmission = async (options: { excludeFromRekap: boolean; purgeStudentAntiCheat: boolean }) => {
-    if (!subToDelete) return;
-    setIsDeletingSub(true);
-    try {
-      const targetName = subToDelete.studentName;
-      await storageService.removeEvaluationSubmission(subToDelete.id, options);
-      if (selectedSub?.id === subToDelete.id) {
-        setSelectedSub(null);
-      }
-      setSubToDelete(null);
-      soundService.success();
-      showToast(`Riwayat Evaluasi ${targetName} berhasil dihapus permanen beserta sinkronisasi Rekap & Anti-Cheat.`, 'success');
-    } catch (err) {
-      console.error('Delete evaluation submission error:', err);
-      showToast('Gagal menghapus riwayat Evaluasi. Silakan coba lagi.', 'error');
-    } finally {
-      setIsDeletingSub(false);
-    }
-  };
 
   const needsReviewCount = submissions.filter(s => s.gradingStatus === 'needs_review' && s.teacherScore === undefined).length;
   const gradedCount = submissions.filter(s => s.teacherScore !== undefined || s.gradingStatus === 'graded').length;
@@ -461,24 +433,7 @@ export const GuruSoal: React.FC<{
               />
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-              {deletedAccountSubCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundService.click();
-                    setAccountFilter(prev => prev === 'deleted_account' ? 'all' : 'deleted_account');
-                  }}
-                  className={`px-3 py-2 rounded-xl font-mono text-xs font-black border-2 border-slate-950 transition-all cursor-pointer inline-flex items-center gap-1.5 ${
-                    accountFilter === 'deleted_account'
-                      ? 'bg-[#E11D48] text-white shadow-[2px_2px_0px_0px_#0f172a]'
-                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 hover:bg-rose-100'
-                  }`}
-                >
-                  <UserX size={13} />
-                  <span>Akun Terhapus ({deletedAccountSubCount})</span>
-                </button>
-              )}
+            <div className="flex items-center gap-2 self-start sm:self-auto">
               <Filter size={16} className="text-slate-500" />
               <select
                 value={selectedClass}
@@ -527,21 +482,12 @@ export const GuruSoal: React.FC<{
                     const isGraded = sub.teacherScore !== undefined && sub.teacherScore !== null;
                     const needsReview = sub.gradingStatus === 'needs_review' && !isGraded;
                     const finalDisplayScore = sub.teacherScore ?? sub.score;
-                    const isOrphanAccount = !activeUserIdSet.has(sub.studentId);
 
                     return (
                       <tr key={sub.id} className="hover:bg-amber-50/60 dark:hover:bg-slate-800/60 transition-colors">
                         <td className="p-4 whitespace-nowrap font-black text-slate-400">{idx + 1}</td>
                         <td className="p-4 whitespace-nowrap">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-black text-slate-950 dark:text-slate-100">{sub.studentName}</span>
-                            {isOrphanAccount && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-200 border border-rose-700 font-mono text-[10px] font-black uppercase">
-                                <UserX size={10} />
-                                <span>Akun Terhapus</span>
-                              </span>
-                            )}
-                          </div>
+                          <div className="font-black text-slate-950 dark:text-slate-100">{sub.studentName}</div>
                           <div className="text-[10px] text-slate-500 font-normal">ID: {sub.studentId}</div>
                         </td>
                         <td className="p-4 whitespace-nowrap">
@@ -602,28 +548,14 @@ export const GuruSoal: React.FC<{
                           </span>
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
-                          <div className="inline-flex items-center justify-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenInspect(sub)}
-                              className="whitespace-nowrap px-3.5 py-1.5 rounded-xl bg-[#ffe600] hover:bg-yellow-400 text-slate-950 font-black text-xs border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] cursor-pointer active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center gap-1.5"
-                            >
-                              <Eye size={13} />
-                              <span>Periksa &amp; Nilai</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                soundService.click();
-                                setSubToDelete(sub);
-                              }}
-                              title={`Hapus riwayat Evaluasi ${sub.studentName}`}
-                              className="whitespace-nowrap px-2.5 py-1.5 rounded-xl bg-rose-100 hover:bg-[#E11D48] text-rose-900 hover:text-white font-black text-xs border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] cursor-pointer active:translate-x-0.5 active:translate-y-0.5 transition-all duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] flex items-center gap-1"
-                            >
-                              <Trash2 size={13} />
-                              <span>Hapus</span>
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenInspect(sub)}
+                            className="whitespace-nowrap px-3.5 py-1.5 rounded-xl bg-[#ffe600] hover:bg-yellow-400 text-slate-950 font-black text-xs border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] cursor-pointer active:translate-x-0.5 active:translate-y-0.5 transition-all flex items-center gap-1.5 mx-auto"
+                          >
+                            <Eye size={13} />
+                            <span>Periksa &amp; Nilai</span>
+                          </button>
                         </td>
                       </tr>
                     );
@@ -1197,26 +1129,6 @@ export const GuruSoal: React.FC<{
           </div>
         </form>
       </Modal>
-
-      {subToDelete && (
-        <DeleteRecordModal
-          isOpen={!!subToDelete}
-          onClose={() => setSubToDelete(null)}
-          onConfirm={handleConfirmDeleteSubmission}
-          recordKind="evaluasi"
-          studentName={subToDelete.studentName}
-          studentClass={subToDelete.studentClass}
-          studentId={subToDelete.studentId}
-          moduleTitle="Evaluasi Sumatif Essai HOTS"
-          scoreLabel={`${subToDelete.teacherScore ?? subToDelete.score} / 100`}
-          antiCheatCount={subToDelete.antiCheat?.switchCount || 0}
-          isAccountDeleted={!activeUserIdSet.has(subToDelete.studentId)}
-          hasOtherLatsolAntiCheat={(dbState.latsolSubmissions || []).some(
-            ls => ls.studentId === subToDelete.studentId && (ls.antiCheat?.switchCount || 0) > 0
-          )}
-          isDeleting={isDeletingSub}
-        />
-      )}
 
     </div>
   );

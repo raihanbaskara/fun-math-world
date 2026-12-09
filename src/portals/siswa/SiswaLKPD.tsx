@@ -623,9 +623,6 @@ useEffect(() => {
         s => !(s.studentId === currentUser.id && s.lkpdId === (selectedLkpd?.id || "lkpd_1"))
       );
       draft.lkpdSubmissions.push(newSubmission);
-      if (draft.excludedRekapUserIds?.includes(currentUser.id)) {
-        draft.excludedRekapUserIds = draft.excludedRekapUserIds.filter(id => id !== currentUser.id);
-      }
 
       const user = draft.users.find(u => u.id === currentUser.id);
       if (user) {

@@ -362,9 +362,6 @@ export const SiswaEvaluasi: React.FC<{
         s => s.studentId !== currentUser.id
       );
       draft.evaluationSubmissions.unshift(newSubmission);
-      if (draft.excludedRekapUserIds?.includes(currentUser.id)) {
-        draft.excludedRekapUserIds = draft.excludedRekapUserIds.filter(id => id !== currentUser.id);
-      }
 
       // Update progress
       const user = draft.users.find(u => u.id === currentUser.id);

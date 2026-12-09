@@ -26,8 +26,7 @@ import {
   AlertCircle,
   Sparkles,
   ChevronDown,
-  ChevronUp,
-  RotateCcw
+  ChevronUp
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -52,19 +51,9 @@ export const GuruRekap: React.FC<{
   }, []);
 
   const deletedUserSet = new Set(db.deletedUserIds || []);
-  const excludedRekapSet = new Set(db.excludedRekapUserIds || []);
-  const allActiveStudents = (db.users || []).filter(u => u.role === 'siswa' && !deletedUserSet.has(u.id));
-  const students = allActiveStudents.filter(u => !excludedRekapSet.has(u.id));
-  const hiddenActiveStudents = allActiveStudents.filter(u => excludedRekapSet.has(u.id));
+  const students = (db.users || []).filter(u => u.role === 'siswa' && !deletedUserSet.has(u.id));
   const lkpdList = db.lkpdList || [];
   const latsolRooms = db.latsolRooms || [];
-
-  const handleRestoreStudentToRekap = async (student: User) => {
-    soundService.click();
-    await storageService.restoreStudentToRekap(student.id);
-    soundService.success();
-    showToast(`${student.name} ditampilkan kembali pada Rekap Nilai & Ekspor Excel.`, 'success');
-  };
 
   const handleOpenInspection = (student: User, initialTab: 'evaluasi' | 'lkpd' = 'evaluasi') => {
     soundService.click();
@@ -231,31 +220,9 @@ export const GuruRekap: React.FC<{
             <span>Tabel Rincian Nilai Per Siswa</span>
           </h2>
           <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
-            Total Siswa di Rekap &amp; Excel: {students.length} Orang
+            Total Siswa Terdaftar: {students.length} Orang
           </span>
         </div>
-
-        {hiddenActiveStudents.length > 0 && (
-          <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border-2 border-slate-950 dark:border-amber-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <span className="text-xs font-bold text-slate-800 dark:text-amber-200">
-              {hiddenActiveStudents.length} akun siswa aktif disembunyikan dari Rekap &amp; Excel setelah riwayatnya dihapus:
-            </span>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {hiddenActiveStudents.map(hs => (
-                <button
-                  key={hs.id}
-                  type="button"
-                  onClick={() => handleRestoreStudentToRekap(hs)}
-                  className="px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 hover:bg-[#ffe600] text-slate-950 dark:text-slate-100 border-2 border-slate-950 font-mono text-[11px] font-black shadow-[1.5px_1.5px_0px_0px_#0f172a] cursor-pointer inline-flex items-center gap-1 transition-all active:translate-x-0.5 active:translate-y-0.5"
-                  title="Tampilkan kembali di Rekap Nilai & Excel"
-                >
-                  <RotateCcw size={11} />
-                  <span>{hs.name}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs sm:text-sm">
