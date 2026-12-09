@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
+import { DeleteRecordModal } from '@/components/ui/DeleteRecordModal';
 import { storageService } from '@/services/storageService';
+import { soundService } from '@/services/soundService';
 import { User } from '@/types';
 import {
   Users,
@@ -13,7 +15,9 @@ import {
   ShieldCheck,
   CheckCircle2,
   Sparkles,
-  Award
+  Award,
+  Trash2,
+  UserX
 } from 'lucide-react';
 
 export const GuruDashboard: React.FC<{
@@ -21,6 +25,19 @@ export const GuruDashboard: React.FC<{
   onNavigate: (route: string) => void;
 }> = ({ currentUser, onNavigate }) => {
   const [db, setDb] = useState(storageService.getState());
+  const [incidentToDelete, setIncidentToDelete] = useState<{
+    submissionId: string;
+    studentId: string;
+    studentName: string;
+    studentClass?: string;
+    kind: 'evaluasi' | 'lkpd' | 'latsol';
+    taskType: string;
+    scoreLabel: string;
+    count: number;
+    seconds: number;
+    date: string;
+  } | null>(null);
+  const [isDeletingIncident, setIsDeletingIncident] = useState<boolean>(false);
 
   useEffect(() => {
     return storageService.subscribe(newState => {
@@ -29,6 +46,7 @@ export const GuruDashboard: React.FC<{
   }, []);
 
   const students = db.users.filter(u => u.role === 'siswa');
+  const activeUserIdSet = new Set((db.users || []).map(u => u.id));
   const studentCount = students.length;
   const lkpdSubCount = db.lkpdSubmissions.length;
   const latsolSubCount = db.latsolSubmissions?.length || 0;
@@ -38,14 +56,30 @@ export const GuruDashboard: React.FC<{
   const reflections = db.reflections || [];
 
   // Aggregate tab switch incidents across all tasks
-  const allIncidents: { studentName: string; taskType: string; count: number; seconds: number; date: string }[] = [];
-  
+  const allIncidents: {
+    submissionId: string;
+    studentId: string;
+    studentName: string;
+    studentClass?: string;
+    kind: 'evaluasi' | 'lkpd' | 'latsol';
+    taskType: string;
+    scoreLabel: string;
+    count: number;
+    seconds: number;
+    date: string;
+  }[] = [];
+
   // From Evaluation
   db.evaluationSubmissions?.forEach(sub => {
     if (sub.antiCheat && sub.antiCheat.switchCount > 0) {
       allIncidents.push({
+        submissionId: sub.id,
+        studentId: sub.studentId,
         studentName: sub.studentName,
+        studentClass: sub.studentClass,
+        kind: 'evaluasi',
         taskType: 'Evaluasi Sumatif',
+        scoreLabel: `${sub.teacherScore ?? sub.score} / 100`,
         count: sub.antiCheat.switchCount,
         seconds: sub.antiCheat.totalLeaveSeconds,
         date: sub.date
@@ -57,8 +91,17 @@ export const GuruDashboard: React.FC<{
   db.lkpdSubmissions?.forEach(sub => {
     if (sub.antiCheat && sub.antiCheat.switchCount > 0) {
       allIncidents.push({
+        submissionId: sub.id,
+        studentId: sub.studentId,
         studentName: sub.studentName,
+        studentClass: sub.studentClass,
+        kind: 'lkpd',
         taskType: 'LKPD Digital',
+        scoreLabel: sub.teacherScore !== null && sub.teacherScore !== undefined
+          ? `${sub.teacherScore} / 100`
+          : sub.aiScore !== undefined
+          ? `${sub.aiScore} / 100`
+          : 'Belum Dinilai',
         count: sub.antiCheat.switchCount,
         seconds: sub.antiCheat.totalLeaveSeconds,
         date: sub.date
@@ -70,14 +113,39 @@ export const GuruDashboard: React.FC<{
   db.latsolSubmissions?.forEach(sub => {
     if (sub.antiCheat && sub.antiCheat.switchCount > 0) {
       allIncidents.push({
+        submissionId: sub.id,
+        studentId: sub.studentId,
         studentName: sub.studentName,
+        studentClass: sub.studentClass,
+        kind: 'latsol',
         taskType: 'Kuis Latsol',
+        scoreLabel: `${sub.score} / 100`,
         count: sub.antiCheat.switchCount,
         seconds: sub.antiCheat.totalLeaveSeconds,
         date: sub.date
       });
     }
   });
+
+  const handleConfirmDeleteIncident = async (options: { excludeFromRekap: boolean; purgeStudentAntiCheat: boolean }) => {
+    if (!incidentToDelete) return;
+    setIsDeletingIncident(true);
+    try {
+      if (incidentToDelete.kind === 'evaluasi') {
+        await storageService.removeEvaluationSubmission(incidentToDelete.submissionId, options);
+      } else if (incidentToDelete.kind === 'lkpd') {
+        await storageService.removeLkpdSubmission(incidentToDelete.submissionId, options);
+      } else {
+        await storageService.removeLatsolSubmission(incidentToDelete.submissionId);
+      }
+      setIncidentToDelete(null);
+      soundService.success();
+    } catch (err) {
+      console.error('Delete incident error:', err);
+    } finally {
+      setIsDeletingIncident(false);
+    }
+  };
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto font-sans pb-12">
@@ -243,20 +311,44 @@ export const GuruDashboard: React.FC<{
           </div>
 
           <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
-            {allIncidents.map((inc, i) => (
-              <div key={i} className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border-2 border-slate-950 dark:border-slate-700 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-xs text-slate-950 dark:text-slate-100">{inc.studentName}</span>
-                  <span className="px-2 py-0.5 rounded-md bg-rose-200 text-rose-950 font-mono text-[10px] font-black border border-slate-950">
-                    {inc.count}x Keluar Tab ({inc.seconds}d)
-                  </span>
+            {allIncidents.map((inc) => {
+              const isOrphan = !activeUserIdSet.has(inc.studentId);
+              return (
+                <div key={`${inc.kind}_${inc.submissionId}`} className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border-2 border-slate-950 dark:border-slate-700 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span className="font-black text-xs text-slate-950 dark:text-slate-100 truncate">{inc.studentName}</span>
+                      {isOrphan && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-200 dark:bg-rose-900 text-rose-950 dark:text-rose-100 border border-rose-800 font-mono text-[9px] font-black uppercase">
+                          <UserX size={9} />
+                          <span>Akun Terhapus</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="px-2 py-0.5 rounded-md bg-rose-200 text-rose-950 font-mono text-[10px] font-black border border-slate-950">
+                        {inc.count}x Keluar Tab ({inc.seconds}d)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundService.click();
+                          setIncidentToDelete(inc);
+                        }}
+                        title={`Hapus catatan Anti-Cheat ${inc.studentName}`}
+                        className="p-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-[#E11D48] text-rose-700 hover:text-white border border-slate-950 transition-all cursor-pointer active:scale-95"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                    <span>Modul: {inc.taskType}</span>
+                    <span className="text-slate-400 font-mono text-[10px]">{inc.date}</span>
+                  </div>
                 </div>
-                <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                  <span>Modul: {inc.taskType}</span>
-                  <span className="text-slate-400 font-mono text-[10px]">{inc.date}</span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
 
             {allIncidents.length === 0 && (
               <div className="p-6 text-center text-emerald-700 dark:text-emerald-300 font-bold text-xs bg-emerald-50 dark:bg-emerald-950/40 rounded-2xl border-2 border-slate-950 dark:border-emerald-800">
@@ -336,6 +428,29 @@ export const GuruDashboard: React.FC<{
         </div>
 
       </div>
+
+      {incidentToDelete && (
+        <DeleteRecordModal
+          isOpen={!!incidentToDelete}
+          onClose={() => setIncidentToDelete(null)}
+          onConfirm={handleConfirmDeleteIncident}
+          recordKind={incidentToDelete.kind}
+          studentName={incidentToDelete.studentName}
+          studentClass={incidentToDelete.studentClass}
+          studentId={incidentToDelete.studentId}
+          moduleTitle={incidentToDelete.taskType}
+          scoreLabel={incidentToDelete.scoreLabel}
+          antiCheatCount={incidentToDelete.count}
+          isAccountDeleted={!activeUserIdSet.has(incidentToDelete.studentId)}
+          hasOtherLatsolAntiCheat={
+            incidentToDelete.kind !== 'latsol' &&
+            (db.latsolSubmissions || []).some(
+              ls => ls.studentId === incidentToDelete.studentId && (ls.antiCheat?.switchCount || 0) > 0
+            )
+          }
+          isDeleting={isDeletingIncident}
+        />
+      )}
 
     </div>
   );

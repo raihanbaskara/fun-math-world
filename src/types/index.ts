@@ -224,6 +224,10 @@ export interface DatabaseState {
   };
   users: User[];
   deletedUserIds?: string[];
+  deletedLkpdSubmissionIds?: string[];
+  deletedEvaluationSubmissionIds?: string[];
+  deletedLatsolSubmissionIds?: string[];
+  excludedRekapUserIds?: string[];
   materials: Material[];
   videos: VideoLesson[];
   lkpdList: LKPDItem[];

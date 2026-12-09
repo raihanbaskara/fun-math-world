@@ -5,9 +5,10 @@ import { storageService } from '@/services/storageService';
 import { soundService } from '@/services/soundService';
 import { evaluateLKPDWithAI, evaluateLKPDWithRubric } from '@/services/aiCorrectionService';
 import { LKPDSubmission, LKPDItem, EssayQuestion } from '@/types';
-import { FileText, Image as ImageIcon, Bot, ExternalLink, Plus, Trash2, Pencil, ChevronLeft, ChevronRight, CheckCircle2, Clock, Loader2, Sparkles, RefreshCw, BookOpen, Download, Trophy } from 'lucide-react';
+import { FileText, Image as ImageIcon, Bot, ExternalLink, Plus, Trash2, Pencil, ChevronLeft, ChevronRight, CheckCircle2, Clock, Loader2, Sparkles, RefreshCw, BookOpen, Download, Trophy, UserX } from 'lucide-react';
 import { PdfCanvasViewer } from '@/components/ui/PdfCanvasViewer';
 import { DocumentPreviewModal, DocumentPreviewItem } from '@/components/ui/DocumentPreviewModal';
+import { DeleteRecordModal } from '@/components/ui/DeleteRecordModal';
 
 export const GuruLKPD: React.FC<{
   showToast: (msg: string, type?: 'info' | 'success' | 'error') => void;
@@ -24,6 +25,35 @@ export const GuruLKPD: React.FC<{
   const submissions = dbState.lkpdSubmissions || [];
   const lkpdList = dbState.lkpdList || [];
   const [selectedLkpdId, setSelectedLkpdId] = useState<string>(lkpdList[0]?.id || 'lkpd_1');
+  const [submissionFilter, setSubmissionFilter] = useState<'all' | 'deleted_account'>('all');
+  const [subToDelete, setSubToDelete] = useState<LKPDSubmission | null>(null);
+  const [isDeletingSub, setIsDeletingSub] = useState<boolean>(false);
+
+  const activeUserIdSet = new Set((dbState.users || []).map(u => u.id));
+  const deletedAccountSubCount = submissions.filter(s => !activeUserIdSet.has(s.studentId)).length;
+  const filteredSubmissions = submissionFilter === 'deleted_account'
+    ? submissions.filter(s => !activeUserIdSet.has(s.studentId))
+    : submissions;
+
+  const handleConfirmDeleteSubmission = async (options: { excludeFromRekap: boolean; purgeStudentAntiCheat: boolean }) => {
+    if (!subToDelete) return;
+    setIsDeletingSub(true);
+    try {
+      const targetName = subToDelete.studentName;
+      await storageService.removeLkpdSubmission(subToDelete.id, options);
+      if (selectedSub?.id === subToDelete.id) {
+        setSelectedSub(null);
+      }
+      setSubToDelete(null);
+      soundService.success();
+      showToast(`Riwayat LKPD ${targetName} berhasil dihapus permanen beserta sinkronisasi Rekap & Anti-Cheat.`, 'success');
+    } catch (err) {
+      console.error('Delete LKPD submission error:', err);
+      showToast('Gagal menghapus riwayat LKPD. Silakan coba lagi.', 'error');
+    } finally {
+      setIsDeletingSub(false);
+    }
+  };
 
   // Grade Modal State
   const [selectedSub, setSelectedSub] = useState<LKPDSubmission | null>(null);
@@ -640,10 +670,44 @@ export const GuruLKPD: React.FC<{
       {/* 3. Submissions Table Tab */}
       {activeTab === 'submissions' ? (
         <div className="rounded-3xl bg-white dark:bg-[#111827] border-4 border-slate-950 dark:border-slate-700 p-6 shadow-[7px_7px_0px_0px_#0f172a] dark:shadow-[7px_7px_0px_0px_#000000] space-y-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="text-xl font-black text-slate-950 dark:text-slate-100 font-mono flex items-center gap-2">
               <span>Daftar Pengumpulan Lembar Kerja Siswa</span>
             </h2>
+
+            {deletedAccountSubCount > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.click();
+                    setSubmissionFilter('all');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl font-mono text-xs font-black border-2 border-slate-950 transition-all cursor-pointer ${
+                    submissionFilter === 'all'
+                      ? 'bg-slate-950 text-[#ffe600] shadow-[2px_2px_0px_0px_#0f172a]'
+                      : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Semua ({submissions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.click();
+                    setSubmissionFilter('deleted_account');
+                  }}
+                  className={`px-3 py-1.5 rounded-xl font-mono text-xs font-black border-2 border-slate-950 transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                    submissionFilter === 'deleted_account'
+                      ? 'bg-[#E11D48] text-white shadow-[2px_2px_0px_0px_#0f172a]'
+                      : 'bg-rose-50 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200 hover:bg-rose-100'
+                  }`}
+                >
+                  <UserX size={13} />
+                  <span>Akun Terhapus ({deletedAccountSubCount})</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="overflow-x-auto">
@@ -660,12 +724,21 @@ export const GuruLKPD: React.FC<{
                 </tr>
               </thead>
               <tbody className="divide-y-2 divide-slate-200 dark:divide-slate-800 bg-white dark:bg-[#111827]">
-                {submissions.map(s => {
+                {filteredSubmissions.map(s => {
                   const targetLkpd = lkpdList.find(item => item.id === s.lkpdId);
+                  const isOrphanAccount = !activeUserIdSet.has(s.studentId);
                   return (
                     <tr key={s.id} className="hover:bg-amber-50/50 dark:hover:bg-slate-800/60 transition-colors">
                       <td className="p-4">
-                        <div className="font-black text-slate-950 dark:text-slate-100 text-sm">{s.studentName}</div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-black text-slate-950 dark:text-slate-100 text-sm">{s.studentName}</span>
+                          {isOrphanAccount && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-200 border border-rose-700 font-mono text-[10px] font-black uppercase">
+                              <UserX size={10} />
+                              <span>Akun Terhapus</span>
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400">ID: {s.id}</div>
                       </td>
                       <td className="p-4">
@@ -726,22 +799,38 @@ export const GuruLKPD: React.FC<{
                           </span>
                         )}
                       </td>
-                      <td className="p-4 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenGrade(s)}
-                          className="px-4 py-2 rounded-xl bg-[#ffe600] hover:bg-yellow-400 text-slate-950 font-mono font-black text-xs border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
-                        >
-                          Beri Nilai
-                        </button>
+                      <td className="p-4 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenGrade(s)}
+                            className="px-3.5 py-2 rounded-xl bg-[#ffe600] hover:bg-yellow-400 text-slate-950 font-mono font-black text-xs border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer"
+                          >
+                            Beri Nilai
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundService.click();
+                              setSubToDelete(s);
+                            }}
+                            title={`Hapus riwayat LKPD ${s.studentName}`}
+                            className="px-2.5 py-2 rounded-xl bg-rose-100 hover:bg-[#E11D48] text-rose-900 hover:text-white font-mono font-black text-xs border-2 border-slate-950 shadow-[2px_2px_0px_0px_#0f172a] active:translate-x-0.5 active:translate-y-0.5 transition-all duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Trash2 size={14} />
+                            <span>Hapus</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
                 })}
-                {submissions.length === 0 && (
+                {filteredSubmissions.length === 0 && (
                   <tr>
                     <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400 font-bold">
-                      Belum ada pengumpulan LKPD dari siswa.
+                      {submissionFilter === 'deleted_account'
+                        ? 'Tidak ada riwayat LKPD dari akun yang sudah dihapus.'
+                        : 'Belum ada pengumpulan LKPD dari siswa.'}
                     </td>
                   </tr>
                 )}
@@ -1636,6 +1725,32 @@ export const GuruLKPD: React.FC<{
             </div>
           </div>
         </Modal>
+      )}
+
+      {subToDelete && (
+        <DeleteRecordModal
+          isOpen={!!subToDelete}
+          onClose={() => setSubToDelete(null)}
+          onConfirm={handleConfirmDeleteSubmission}
+          recordKind="lkpd"
+          studentName={subToDelete.studentName}
+          studentClass={subToDelete.studentClass}
+          studentId={subToDelete.studentId}
+          moduleTitle={lkpdList.find(item => item.id === subToDelete.lkpdId)?.title || 'LKPD 1'}
+          scoreLabel={
+            subToDelete.teacherScore !== null && subToDelete.teacherScore !== undefined
+              ? `${subToDelete.teacherScore} / 100`
+              : subToDelete.aiScore !== undefined
+              ? `${subToDelete.aiScore} / 100 (AI)`
+              : 'Belum Dinilai'
+          }
+          antiCheatCount={subToDelete.antiCheat?.switchCount || 0}
+          isAccountDeleted={!activeUserIdSet.has(subToDelete.studentId)}
+          hasOtherLatsolAntiCheat={(dbState.latsolSubmissions || []).some(
+            ls => ls.studentId === subToDelete.studentId && (ls.antiCheat?.switchCount || 0) > 0
+          )}
+          isDeleting={isDeletingSub}
+        />
       )}
     </div>
   );

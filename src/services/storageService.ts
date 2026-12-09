@@ -85,6 +85,10 @@ export const defaultDatabaseState: DatabaseState = {
     }
   ],
   deletedUserIds: [],
+  deletedLkpdSubmissionIds: [],
+  deletedEvaluationSubmissionIds: [],
+  deletedLatsolSubmissionIds: [],
+  excludedRekapUserIds: [],
   materials: [
     {
       id: "m1",
@@ -630,17 +634,22 @@ export function mergeUsersList(primary: User[], secondary: User[], deletedIds?: 
   return Array.from(map.values()).filter(u => !banned.has(u.id));
 }
 
-function mergeArrayById<T extends { id?: string }>(primary: T[], secondary: T[]): T[] {
+function mergeArrayById<T extends { id?: string }>(primary: T[], secondary: T[], deletedIds?: string[]): T[] {
+  const banned = new Set(deletedIds || []);
   const map = new Map<string, T>();
   (secondary || []).forEach((item, idx) => {
     const key = item.id || `item_${idx}`;
-    map.set(key, item);
+    if (!banned.has(key)) {
+      map.set(key, item);
+    }
   });
   (primary || []).forEach((item, idx) => {
     const key = item.id || `item_${idx}`;
-    map.set(key, item);
+    if (!banned.has(key)) {
+      map.set(key, item);
+    }
   });
-  return Array.from(map.values());
+  return Array.from(map.values()).filter(item => !item.id || !banned.has(item.id));
 }
 
 function mergeSingleLkpdSub(primary: any, secondary: any): any {
@@ -689,15 +698,18 @@ function mergeSingleLkpdSub(primary: any, secondary: any): any {
   return merged;
 }
 
-function mergeSubmissionsList<T extends { studentId: string; lkpdId?: string; id?: string }>(primary: T[], secondary: T[]): T[] {
+function mergeSubmissionsList<T extends { studentId: string; lkpdId?: string; id?: string }>(primary: T[], secondary: T[], deletedIds?: string[]): T[] {
+  const banned = new Set(deletedIds || []);
   const map = new Map<string, T>();
   (secondary || []).forEach(s => {
     if (!s) return;
+    if (s.id && banned.has(s.id)) return;
     const key = `${s.studentId}_${s.lkpdId || 'lkpd_1'}`;
     map.set(key, s);
   });
   (primary || []).forEach(s => {
     if (!s) return;
+    if (s.id && banned.has(s.id)) return;
     const key = `${s.studentId}_${s.lkpdId || 'lkpd_1'}`;
     const existing = map.get(key);
     if (existing) {
@@ -706,18 +718,21 @@ function mergeSubmissionsList<T extends { studentId: string; lkpdId?: string; id
       map.set(key, s);
     }
   });
-  return Array.from(map.values());
+  return Array.from(map.values()).filter(s => !s.id || !banned.has(s.id));
 }
 
-function mergeEvaluationSubmissionsList(primary: EvaluationSubmission[], secondary: EvaluationSubmission[]): EvaluationSubmission[] {
+function mergeEvaluationSubmissionsList(primary: EvaluationSubmission[], secondary: EvaluationSubmission[], deletedIds?: string[]): EvaluationSubmission[] {
+  const banned = new Set(deletedIds || []);
   const map = new Map<string, EvaluationSubmission>();
   (secondary || []).forEach(s => {
     if (!s) return;
+    if (s.id && banned.has(s.id)) return;
     const key = s.studentId || s.id;
     if (key) map.set(key, s);
   });
   (primary || []).forEach(s => {
     if (!s) return;
+    if (s.id && banned.has(s.id)) return;
     const key = s.studentId || s.id;
     if (!key) return;
     const existing = map.get(key);
@@ -769,7 +784,7 @@ function mergeEvaluationSubmissionsList(primary: EvaluationSubmission[], seconda
       map.set(key, s);
     }
   });
-  return Array.from(map.values());
+  return Array.from(map.values()).filter(s => !s.id || !banned.has(s.id));
 }
 
 function ensureMaterialsHaveUrl(materials: Material[]): Material[] {
@@ -1003,6 +1018,18 @@ class StorageService {
             return;
           }
 
+          if (data.type === 'submission_deleted' && data.kind && data.submissionId) {
+            this.applySubmissionDeletionLocally(data.kind, data.submissionId, data.studentId, data.excludeFromRekap, data.purgedLatsolIds);
+            return;
+          }
+
+          if (data.type === 'rekap_restored' && data.studentId) {
+            this.state.excludedRekapUserIds = (this.state.excludedRekapUserIds || []).filter(id => id !== data.studentId);
+            this.safeSaveToLocalStorage(this.state);
+            this.notify();
+            return;
+          }
+
           if (!data.userId || !data.sessionToken) return;
           const target = this.state.users.find(u => u.id === data.userId);
           if (target) {
@@ -1085,6 +1112,28 @@ class StorageService {
           }
         )
         .on(
+          'broadcast',
+          { event: 'submission_deleted' },
+          (eventPayload: any) => {
+            const p = eventPayload?.payload;
+            if (p?.kind && p?.submissionId) {
+              this.applySubmissionDeletionLocally(p.kind, p.submissionId, p.studentId, p.excludeFromRekap, p.purgedLatsolIds);
+            }
+          }
+        )
+        .on(
+          'broadcast',
+          { event: 'rekap_restored' },
+          (eventPayload: any) => {
+            const studentId = eventPayload?.payload?.studentId;
+            if (studentId) {
+              this.state.excludedRekapUserIds = (this.state.excludedRekapUserIds || []).filter(id => id !== studentId);
+              this.safeSaveToLocalStorage(this.state);
+              this.notify();
+            }
+          }
+        )
+        .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'app_state', filter: 'id=eq.main' },
           async (payload) => {
@@ -1161,10 +1210,14 @@ class StorageService {
     const remoteHasValidLKPD = Boolean(remoteState.lkpdList && Array.isArray(remoteState.lkpdList) && remoteState.lkpdList.length > 0);
 
     const currentDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), ...(remoteState.deletedUserIds || [])]));
+    const currentDeletedLkpd = Array.from(new Set([...(this.state.deletedLkpdSubmissionIds || []), ...(remoteState.deletedLkpdSubmissionIds || [])]));
+    const currentDeletedEval = Array.from(new Set([...(this.state.deletedEvaluationSubmissionIds || []), ...(remoteState.deletedEvaluationSubmissionIds || [])]));
+    const currentDeletedLatsol = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), ...(remoteState.deletedLatsolSubmissionIds || [])]));
+
     const mergedUsers = mergeUsersList(this.state.users || [], remoteState.users || [], currentDeleted);
-    const mergedLkpdSub = mergeSubmissionsList(remoteState.lkpdSubmissions || [], this.state.lkpdSubmissions || []);
-    const mergedLatsolSub = mergeArrayById(remoteState.latsolSubmissions || [], this.state.latsolSubmissions || []);
-    const mergedEvalSub = mergeEvaluationSubmissionsList(remoteState.evaluationSubmissions || [], this.state.evaluationSubmissions || []);
+    const mergedLkpdSub = mergeSubmissionsList(remoteState.lkpdSubmissions || [], this.state.lkpdSubmissions || [], currentDeletedLkpd);
+    const mergedLatsolSub = mergeArrayById(remoteState.latsolSubmissions || [], this.state.latsolSubmissions || [], currentDeletedLatsol);
+    const mergedEvalSub = mergeEvaluationSubmissionsList(remoteState.evaluationSubmissions || [], this.state.evaluationSubmissions || [], currentDeletedEval);
 
     const localLkpdTime = this.state.lkpdUpdatedAt || 0;
     const remoteLkpdTime = remoteState.lkpdUpdatedAt || 0;
@@ -1207,6 +1260,12 @@ class StorageService {
       lkpdDurationMinutes: (useRemoteContent ? remoteState.lkpdDurationMinutes : this.state.lkpdDurationMinutes) || remoteState.lkpdDurationMinutes || this.state.lkpdDurationMinutes || defaultDatabaseState.lkpdDurationMinutes || 45,
       users: mergedUsers,
       deletedUserIds: currentDeleted,
+      deletedLkpdSubmissionIds: currentDeletedLkpd,
+      deletedEvaluationSubmissionIds: currentDeletedEval,
+      deletedLatsolSubmissionIds: currentDeletedLatsol,
+      excludedRekapUserIds: useRemoteContent
+        ? (remoteState.excludedRekapUserIds ?? this.state.excludedRekapUserIds ?? [])
+        : (this.state.excludedRekapUserIds ?? remoteState.excludedRekapUserIds ?? []),
       lkpdSubmissions: mergedLkpdSub,
       latsolSubmissions: mergedLatsolSub,
       evaluationSubmissions: mergedEvalSub,
@@ -1455,6 +1514,10 @@ class StorageService {
       const hasValidLatsolRooms = Array.isArray(parsed.latsolRooms) && parsed.latsolRooms.length > 0;
       const hasValidLKPD = Boolean(parsed.lkpdList && Array.isArray(parsed.lkpdList) && parsed.lkpdList.length > 0);
 
+      const deletedLkpdSet = new Set(parsed.deletedLkpdSubmissionIds || []);
+      const deletedEvalSet = new Set(parsed.deletedEvaluationSubmissionIds || []);
+      const deletedLatsolSet = new Set(parsed.deletedLatsolSubmissionIds || []);
+
       // Merge with defaultDatabaseState without resetting teacher-edited questions on refresh
       const merged: DatabaseState = {
         ...defaultDatabaseState,
@@ -1463,12 +1526,18 @@ class StorageService {
         evaluationDurationMinutes: parsed.evaluationDurationMinutes || defaultDatabaseState.evaluationDurationMinutes || 30,
         lkpdDurationMinutes: parsed.lkpdDurationMinutes || defaultDatabaseState.lkpdDurationMinutes || 45,
         deletedUserIds: parsed.deletedUserIds || [],
+        deletedLkpdSubmissionIds: parsed.deletedLkpdSubmissionIds || [],
+        deletedEvaluationSubmissionIds: parsed.deletedEvaluationSubmissionIds || [],
+        deletedLatsolSubmissionIds: parsed.deletedLatsolSubmissionIds || [],
+        excludedRekapUserIds: parsed.excludedRekapUserIds || [],
         users: mergeUsersList(parsed.users || [], defaultDatabaseState.users, parsed.deletedUserIds || []),
         latsolRooms: hasValidLatsolRooms ? parsed.latsolRooms : defaultDatabaseState.latsolRooms,
         evaluationQuestions: hasValidEvalQuestions ? parsed.evaluationQuestions : defaultDatabaseState.evaluationQuestions,
         lkpdList: hasValidLKPD ? parsed.lkpdList : defaultDatabaseState.lkpdList,
         materials: ensureMaterialsHaveUrl(parsed.materials?.length ? parsed.materials : defaultDatabaseState.materials),
-        latsolSubmissions: parsed.latsolSubmissions || defaultDatabaseState.latsolSubmissions,
+        lkpdSubmissions: (parsed.lkpdSubmissions || defaultDatabaseState.lkpdSubmissions).filter(s => !deletedLkpdSet.has(s.id)),
+        latsolSubmissions: (parsed.latsolSubmissions || defaultDatabaseState.latsolSubmissions).filter(s => !deletedLatsolSet.has(s.id)),
+        evaluationSubmissions: (parsed.evaluationSubmissions || defaultDatabaseState.evaluationSubmissions).filter(s => !deletedEvalSet.has(s.id)),
         schedules: defaultDatabaseState.schedules,
         reflections: parsed.reflections?.length ? parsed.reflections : defaultDatabaseState.reflections
       };
@@ -1511,10 +1580,14 @@ class StorageService {
           let stateToSave = this.state;
           if (cloudData && cloudData.data) {
             const currentDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), ...(cloudData.data.deletedUserIds || [])]));
+            const currentDeletedLkpd = Array.from(new Set([...(this.state.deletedLkpdSubmissionIds || []), ...(cloudData.data.deletedLkpdSubmissionIds || [])]));
+            const currentDeletedEval = Array.from(new Set([...(this.state.deletedEvaluationSubmissionIds || []), ...(cloudData.data.deletedEvaluationSubmissionIds || [])]));
+            const currentDeletedLatsol = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), ...(cloudData.data.deletedLatsolSubmissionIds || [])]));
+
             const mergedUsers = mergeUsersList(this.state.users || [], cloudData.data.users || [], currentDeleted);
-            const mergedLkpd = mergeSubmissionsList(this.state.lkpdSubmissions || [], cloudData.data.lkpdSubmissions || []);
-            const mergedLatsol = mergeArrayById(this.state.latsolSubmissions || [], cloudData.data.latsolSubmissions || []);
-            const mergedEval = mergeEvaluationSubmissionsList(this.state.evaluationSubmissions || [], cloudData.data.evaluationSubmissions || []);
+            const mergedLkpd = mergeSubmissionsList(this.state.lkpdSubmissions || [], cloudData.data.lkpdSubmissions || [], currentDeletedLkpd);
+            const mergedLatsol = mergeArrayById(this.state.latsolSubmissions || [], cloudData.data.latsolSubmissions || [], currentDeletedLatsol);
+            const mergedEval = mergeEvaluationSubmissionsList(this.state.evaluationSubmissions || [], cloudData.data.evaluationSubmissions || [], currentDeletedEval);
 
             const localLkpdTime = this.state.lkpdUpdatedAt || 0;
             const cloudLkpdTime = cloudData.data.lkpdUpdatedAt || 0;
@@ -1557,6 +1630,12 @@ class StorageService {
               lkpdDurationMinutes: (preferCloudContent ? cloudData.data.lkpdDurationMinutes : this.state.lkpdDurationMinutes) || this.state.lkpdDurationMinutes || cloudData.data.lkpdDurationMinutes || 45,
               users: mergedUsers,
               deletedUserIds: currentDeleted,
+              deletedLkpdSubmissionIds: currentDeletedLkpd,
+              deletedEvaluationSubmissionIds: currentDeletedEval,
+              deletedLatsolSubmissionIds: currentDeletedLatsol,
+              excludedRekapUserIds: preferCloudContent
+                ? (cloudData.data.excludedRekapUserIds ?? this.state.excludedRekapUserIds ?? [])
+                : (this.state.excludedRekapUserIds ?? cloudData.data.excludedRekapUserIds ?? []),
               lkpdSubmissions: mergedLkpd,
               latsolSubmissions: mergedLatsol,
               evaluationSubmissions: mergedEval
@@ -1714,6 +1793,161 @@ class StorageService {
     }
   }
 
+  private applySubmissionDeletionLocally(
+    kind: 'lkpd' | 'evaluasi' | 'latsol',
+    submissionId: string,
+    studentId?: string,
+    excludeFromRekap?: boolean,
+    purgedLatsolIds?: string[]
+  ): void {
+    if (kind === 'lkpd') {
+      this.state.deletedLkpdSubmissionIds = Array.from(new Set([...(this.state.deletedLkpdSubmissionIds || []), submissionId]));
+      this.state.lkpdSubmissions = (this.state.lkpdSubmissions || []).filter(s => s.id !== submissionId);
+      if (studentId) {
+        const user = this.state.users.find(u => u.id === studentId);
+        if (user && user.progress) {
+          const totalLkpd = Math.max(this.state.lkpdList?.length || 1, 1);
+          const remaining = this.state.lkpdSubmissions.filter(s => s.studentId === studentId).length;
+          user.progress.lkpd = remaining > 0 ? Math.min(100, Math.round((remaining / totalLkpd) * 100)) : 0;
+        }
+      }
+    } else if (kind === 'evaluasi') {
+      this.state.deletedEvaluationSubmissionIds = Array.from(new Set([...(this.state.deletedEvaluationSubmissionIds || []), submissionId]));
+      this.state.evaluationSubmissions = (this.state.evaluationSubmissions || []).filter(s => s.id !== submissionId);
+      if (studentId) {
+        const user = this.state.users.find(u => u.id === studentId);
+        if (user && user.progress) {
+          const remaining = this.state.evaluationSubmissions.find(s => s.studentId === studentId);
+          user.progress.evaluasi = remaining ? (remaining.teacherScore ?? remaining.score ?? 0) : 0;
+        }
+      }
+    } else if (kind === 'latsol') {
+      this.state.deletedLatsolSubmissionIds = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), submissionId]));
+      this.state.latsolSubmissions = (this.state.latsolSubmissions || []).filter(s => s.id !== submissionId);
+      if (studentId) {
+        const user = this.state.users.find(u => u.id === studentId);
+        if (user && user.progress) {
+          const remaining = this.state.latsolSubmissions.filter(s => s.studentId === studentId);
+          user.progress.latsol = remaining.length > 0
+            ? Math.round(remaining.reduce((acc, s) => acc + (s.score || 0), 0) / remaining.length)
+            : 0;
+        }
+      }
+    }
+
+    if (purgedLatsolIds && purgedLatsolIds.length > 0) {
+      this.state.deletedLatsolSubmissionIds = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), ...purgedLatsolIds]));
+      const purgeSet = new Set(purgedLatsolIds);
+      this.state.latsolSubmissions = (this.state.latsolSubmissions || []).filter(s => !purgeSet.has(s.id));
+    }
+
+    if (excludeFromRekap && studentId) {
+      this.state.excludedRekapUserIds = Array.from(new Set([...(this.state.excludedRekapUserIds || []), studentId]));
+      this.state.contentUpdatedAt = Date.now();
+    }
+
+    this.safeSaveToLocalStorage(this.state);
+    this.notify();
+  }
+
+  private broadcastSubmissionDeleted(
+    kind: 'lkpd' | 'evaluasi' | 'latsol',
+    submissionId: string,
+    studentId?: string,
+    excludeFromRekap?: boolean,
+    purgedLatsolIds?: string[]
+  ): void {
+    const payload = { kind, submissionId, studentId, excludeFromRekap, purgedLatsolIds };
+    try {
+      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+        if (!this.localBroadcastChannel) {
+          this.localBroadcastChannel = new BroadcastChannel('fmw_session_sync');
+        }
+        this.localBroadcastChannel.postMessage({ type: 'submission_deleted', ...payload });
+      }
+    } catch {}
+
+    if (this.realtimeChannel) {
+      try {
+        this.realtimeChannel.send({
+          type: 'broadcast',
+          event: 'submission_deleted',
+          payload
+        });
+      } catch {}
+    }
+  }
+
+  public async removeLkpdSubmission(
+    submissionId: string,
+    options?: { excludeFromRekap?: boolean; purgeStudentAntiCheat?: boolean }
+  ): Promise<boolean> {
+    const target = (this.state.lkpdSubmissions || []).find(s => s.id === submissionId);
+    const studentId = target?.studentId;
+    const purgedLatsolIds = (options?.purgeStudentAntiCheat && studentId)
+      ? (this.state.latsolSubmissions || [])
+          .filter(s => s.studentId === studentId && (s.antiCheat?.switchCount || 0) > 0)
+          .map(s => s.id)
+      : [];
+
+    this.applySubmissionDeletionLocally('lkpd', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
+    this.broadcastSubmissionDeleted('lkpd', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
+    return this.saveImmediately();
+  }
+
+  public async removeEvaluationSubmission(
+    submissionId: string,
+    options?: { excludeFromRekap?: boolean; purgeStudentAntiCheat?: boolean }
+  ): Promise<boolean> {
+    const target = (this.state.evaluationSubmissions || []).find(s => s.id === submissionId);
+    const studentId = target?.studentId;
+    const purgedLatsolIds = (options?.purgeStudentAntiCheat && studentId)
+      ? (this.state.latsolSubmissions || [])
+          .filter(s => s.studentId === studentId && (s.antiCheat?.switchCount || 0) > 0)
+          .map(s => s.id)
+      : [];
+
+    this.applySubmissionDeletionLocally('evaluasi', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
+    this.broadcastSubmissionDeleted('evaluasi', submissionId, studentId, options?.excludeFromRekap, purgedLatsolIds);
+    return this.saveImmediately();
+  }
+
+  public async removeLatsolSubmission(submissionId: string): Promise<boolean> {
+    const target = (this.state.latsolSubmissions || []).find(s => s.id === submissionId);
+    const studentId = target?.studentId;
+    this.applySubmissionDeletionLocally('latsol', submissionId, studentId, false);
+    this.broadcastSubmissionDeleted('latsol', submissionId, studentId, false);
+    return this.saveImmediately();
+  }
+
+  public async restoreStudentToRekap(studentId: string): Promise<boolean> {
+    this.state.excludedRekapUserIds = (this.state.excludedRekapUserIds || []).filter(id => id !== studentId);
+    this.state.contentUpdatedAt = Date.now();
+    this.safeSaveToLocalStorage(this.state);
+    this.notify();
+
+    try {
+      if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
+        if (!this.localBroadcastChannel) {
+          this.localBroadcastChannel = new BroadcastChannel('fmw_session_sync');
+        }
+        this.localBroadcastChannel.postMessage({ type: 'rekap_restored', studentId });
+      }
+    } catch {}
+
+    if (this.realtimeChannel) {
+      try {
+        this.realtimeChannel.send({
+          type: 'broadcast',
+          event: 'rekap_restored',
+          payload: { studentId }
+        });
+      } catch {}
+    }
+
+    return this.saveImmediately();
+  }
+
   public updateEvaluationDuration(minutes: number): void {
     const cleanMin = Math.max(1, Math.min(180, Math.round(minutes)));
     this.update(draft => {
@@ -1761,10 +1995,14 @@ class StorageService {
       let stateToSave = this.state;
       if (cloudData && cloudData.data) {
         const currentDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), ...(cloudData.data.deletedUserIds || [])]));
+        const currentDeletedLkpd = Array.from(new Set([...(this.state.deletedLkpdSubmissionIds || []), ...(cloudData.data.deletedLkpdSubmissionIds || [])]));
+        const currentDeletedEval = Array.from(new Set([...(this.state.deletedEvaluationSubmissionIds || []), ...(cloudData.data.deletedEvaluationSubmissionIds || [])]));
+        const currentDeletedLatsol = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), ...(cloudData.data.deletedLatsolSubmissionIds || [])]));
+
         const mergedUsers = mergeUsersList(this.state.users || [], cloudData.data.users || [], currentDeleted);
-        const mergedLkpd = mergeSubmissionsList(this.state.lkpdSubmissions || [], cloudData.data.lkpdSubmissions || []);
-        const mergedLatsol = mergeArrayById(this.state.latsolSubmissions || [], cloudData.data.latsolSubmissions || []);
-        const mergedEval = mergeEvaluationSubmissionsList(this.state.evaluationSubmissions || [], cloudData.data.evaluationSubmissions || []);
+        const mergedLkpd = mergeSubmissionsList(this.state.lkpdSubmissions || [], cloudData.data.lkpdSubmissions || [], currentDeletedLkpd);
+        const mergedLatsol = mergeArrayById(this.state.latsolSubmissions || [], cloudData.data.latsolSubmissions || [], currentDeletedLatsol);
+        const mergedEval = mergeEvaluationSubmissionsList(this.state.evaluationSubmissions || [], cloudData.data.evaluationSubmissions || [], currentDeletedEval);
 
         const localLkpdTime = this.state.lkpdUpdatedAt || 0;
         const cloudLkpdTime = cloudData.data.lkpdUpdatedAt || 0;
@@ -1807,6 +2045,12 @@ class StorageService {
           lkpdDurationMinutes: (preferCloudContent ? cloudData.data.lkpdDurationMinutes : this.state.lkpdDurationMinutes) || this.state.lkpdDurationMinutes || cloudData.data.lkpdDurationMinutes || 45,
           users: mergedUsers,
           deletedUserIds: currentDeleted,
+          deletedLkpdSubmissionIds: currentDeletedLkpd,
+          deletedEvaluationSubmissionIds: currentDeletedEval,
+          deletedLatsolSubmissionIds: currentDeletedLatsol,
+          excludedRekapUserIds: preferCloudContent
+            ? (cloudData.data.excludedRekapUserIds ?? this.state.excludedRekapUserIds ?? [])
+            : (this.state.excludedRekapUserIds ?? cloudData.data.excludedRekapUserIds ?? []),
           lkpdSubmissions: mergedLkpd,
           latsolSubmissions: mergedLatsol,
           evaluationSubmissions: mergedEval
@@ -1840,7 +2084,8 @@ class StorageService {
       materials: this.state.materials,
       announcements: this.state.announcements,
       evalDur: this.state.evaluationDurationMinutes,
-      lkpdDur: this.state.lkpdDurationMinutes
+      lkpdDur: this.state.lkpdDurationMinutes,
+      excludedRekap: this.state.excludedRekapUserIds
     });
 
     try {
@@ -1861,7 +2106,8 @@ class StorageService {
       materials: this.state.materials,
       announcements: this.state.announcements,
       evalDur: this.state.evaluationDurationMinutes,
-      lkpdDur: this.state.lkpdDurationMinutes
+      lkpdDur: this.state.lkpdDurationMinutes,
+      excludedRekap: this.state.excludedRekapUserIds
     });
     if (nextContentSnap !== prevContentSnap) {
       this.state.contentUpdatedAt = now;
