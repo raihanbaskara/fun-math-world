@@ -47,7 +47,7 @@ export const GuruRekap: React.FC<{
   // Sync db updates
   React.useEffect(() => {
     return storageService.subscribe(newState => {
-      setDb(newState);
+      setDb({ ...newState });
     });
   }, []);
 

@@ -908,6 +908,138 @@ function pruneHeavyBlobs(state: DatabaseState): DatabaseState {
   };
 }
 
+const REMOTE_META_SELECT = [
+  'updated_at',
+  'users:data->users',
+  'deletedUserIds:data->deletedUserIds',
+  'deletedLkpdSubmissionIds:data->deletedLkpdSubmissionIds',
+  'deletedEvaluationSubmissionIds:data->deletedEvaluationSubmissionIds',
+  'deletedLatsolSubmissionIds:data->deletedLatsolSubmissionIds',
+  'excludedRekapUserIds:data->excludedRekapUserIds',
+  'contentUpdatedAt:data->contentUpdatedAt',
+  'lkpdUpdatedAt:data->lkpdUpdatedAt',
+  'activeLkpdId:data->activeLkpdId'
+].join(',');
+
+interface RemoteMetaRow {
+  updated_at?: string | null;
+  users?: User[] | null;
+  deletedUserIds?: string[] | null;
+  deletedLkpdSubmissionIds?: string[] | null;
+  deletedEvaluationSubmissionIds?: string[] | null;
+  deletedLatsolSubmissionIds?: string[] | null;
+  excludedRekapUserIds?: string[] | null;
+  contentUpdatedAt?: number | null;
+  lkpdUpdatedAt?: number | null;
+  activeLkpdId?: string | null;
+}
+
+function parseIsoMs(value?: string | null): number {
+  if (!value || typeof value !== 'string') return 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function stringListEqual(a?: string[], b?: string[]): boolean {
+  const listA = a || [];
+  const listB = b || [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    if (listA[i] !== listB[i]) return false;
+  }
+  return true;
+}
+
+function usersSnapshotEqual(a?: User[], b?: User[]): boolean {
+  const listA = a || [];
+  const listB = b || [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    const ua = listA[i];
+    const ub = listB[i];
+    if (
+      ua.id !== ub.id ||
+      ua.sessionToken !== ub.sessionToken ||
+      ua.deviceId !== ub.deviceId ||
+      ua.isApproved !== ub.isApproved ||
+      ua.name !== ub.name ||
+      ua.class !== ub.class ||
+      ua.role !== ub.role
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function applyRemoteMetaToState(
+  state: DatabaseState,
+  meta: RemoteMetaRow,
+  isRecentLocalWrite: boolean
+): { nextState: DatabaseState; changed: boolean } {
+  const remoteUsers = Array.isArray(meta.users) ? meta.users : [];
+  const remoteDeletedUsers = Array.isArray(meta.deletedUserIds) ? meta.deletedUserIds : [];
+  const remoteDeletedLkpd = Array.isArray(meta.deletedLkpdSubmissionIds) ? meta.deletedLkpdSubmissionIds : [];
+  const remoteDeletedEval = Array.isArray(meta.deletedEvaluationSubmissionIds) ? meta.deletedEvaluationSubmissionIds : [];
+  const remoteDeletedLatsol = Array.isArray(meta.deletedLatsolSubmissionIds) ? meta.deletedLatsolSubmissionIds : [];
+
+  const allDeletedUsers = Array.from(new Set([...(state.deletedUserIds || []), ...remoteDeletedUsers]));
+  const allDeletedLkpd = Array.from(new Set([...(state.deletedLkpdSubmissionIds || []), ...remoteDeletedLkpd]));
+  const allDeletedEval = Array.from(new Set([...(state.deletedEvaluationSubmissionIds || []), ...remoteDeletedEval]));
+  const allDeletedLatsol = Array.from(new Set([...(state.deletedLatsolSubmissionIds || []), ...remoteDeletedLatsol]));
+
+  const mergedUsers = mergeUsersList(state.users || [], remoteUsers, allDeletedUsers);
+
+  const lkpdBanned = new Set(allDeletedLkpd);
+  const evalBanned = new Set(allDeletedEval);
+  const latsolBanned = new Set(allDeletedLatsol);
+
+  const filteredLkpd = (state.lkpdSubmissions || []).filter(s => !s?.id || !lkpdBanned.has(s.id));
+  const filteredEval = (state.evaluationSubmissions || []).filter(s => !s?.id || !evalBanned.has(s.id));
+  const filteredLatsol = (state.latsolSubmissions || []).filter(s => !s?.id || !latsolBanned.has(s.id));
+
+  const localContentTime = state.contentUpdatedAt || 0;
+  const remoteContentTime = typeof meta.contentUpdatedAt === 'number' ? meta.contentUpdatedAt : 0;
+  let resolvedExcludedRekap = state.excludedRekapUserIds || [];
+  let resolvedContentTime = localContentTime;
+
+  if (Array.isArray(meta.excludedRekapUserIds)) {
+    if (remoteContentTime > localContentTime || (!isRecentLocalWrite && remoteContentTime >= localContentTime)) {
+      resolvedExcludedRekap = meta.excludedRekapUserIds;
+      resolvedContentTime = Math.max(localContentTime, remoteContentTime);
+    }
+  }
+
+  const changed =
+    !usersSnapshotEqual(state.users, mergedUsers) ||
+    !stringListEqual(state.deletedUserIds, allDeletedUsers) ||
+    !stringListEqual(state.deletedLkpdSubmissionIds, allDeletedLkpd) ||
+    !stringListEqual(state.deletedEvaluationSubmissionIds, allDeletedEval) ||
+    !stringListEqual(state.deletedLatsolSubmissionIds, allDeletedLatsol) ||
+    !stringListEqual(state.excludedRekapUserIds, resolvedExcludedRekap) ||
+    filteredLkpd.length !== (state.lkpdSubmissions || []).length ||
+    filteredEval.length !== (state.evaluationSubmissions || []).length ||
+    filteredLatsol.length !== (state.latsolSubmissions || []).length;
+
+  const nextState: DatabaseState = changed
+    ? {
+        ...state,
+        users: mergedUsers,
+        deletedUserIds: allDeletedUsers,
+        deletedLkpdSubmissionIds: allDeletedLkpd,
+        deletedEvaluationSubmissionIds: allDeletedEval,
+        deletedLatsolSubmissionIds: allDeletedLatsol,
+        excludedRekapUserIds: resolvedExcludedRekap,
+        contentUpdatedAt: resolvedContentTime,
+        lkpdSubmissions: filteredLkpd,
+        evaluationSubmissions: filteredEval,
+        latsolSubmissions: filteredLatsol
+      }
+    : state;
+
+  return { nextState, changed };
+}
+
 function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -935,17 +1067,36 @@ class StorageService {
   private cloudStatus: 'connected' | 'offline' | 'checking' = 'checking';
   private realtimeChannel: any = null;
   private realtimeStatus: string = 'CONNECTING';
+  private realtimeReconnectTimer: number | null = null;
   private pendingBroadcast: { userId: string; sessionToken: string; deviceId?: string; timestamp: number } | null = null;
   private localBroadcastChannel: BroadcastChannel | null = null;
   private lastLocalWriteAt: number = 0;
   private lastCloudFetchAt: number = 0;
+  private lastSeenCloudUpdatedAtMs: number = 0;
   private isCloudSyncRunning: boolean = false;
   private hasQueuedCloudSync: boolean = false;
+  private hasPendingCloudSync: boolean = false;
+  private cloudRetryTimer: number | null = null;
+  private cloudRetryCount: number = 0;
 
   constructor() {
     this.state = this.load();
     this.initRealtimeChannel();
     this.initSupabaseSync();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => {
+        if (this.hasPendingCloudSync && !this.isCloudSyncRunning) {
+          this.cloudRetryCount = 0;
+          this.enqueueCloudSync();
+        }
+      });
+      window.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.hasPendingCloudSync && !this.isCloudSyncRunning) {
+          this.cloudRetryCount = 0;
+          this.enqueueCloudSync();
+        }
+      });
+    }
   }
 
   /**
@@ -995,7 +1146,31 @@ class StorageService {
   }
 
   private notify() {
-    this.listeners.forEach(l => l(this.state));
+    this.state = { ...this.state };
+    const snapshot = this.state;
+    this.listeners.forEach(l => l(snapshot));
+  }
+
+  private sendRealtimeBroadcast(event: string, payload: Record<string, any>): void {
+    if (!this.realtimeChannel) {
+      this.initRealtimeChannel();
+    }
+    const doSend = () => {
+      if (this.realtimeChannel) {
+        try {
+          this.realtimeChannel.send({
+            type: 'broadcast',
+            event,
+            payload
+          });
+        } catch (e) {
+          console.warn(`[StorageService] WebSocket broadcast ${event} warning:`, e);
+        }
+      }
+    };
+    doSend();
+    setTimeout(doSend, 350);
+    setTimeout(doSend, 900);
   }
 
   public initRealtimeChannel(): void {
@@ -1160,14 +1335,18 @@ class StorageService {
           { event: '*', schema: 'public', table: 'app_state', filter: 'id=eq.main' },
           async (payload) => {
             // Skip self-echo triggered right after our own Cloud upsert to avoid redundant 4MB+ re-downloads
-            if (Date.now() - this.lastLocalWriteAt < 6000) {
+            if (this.isCloudSyncRunning || Date.now() - this.lastLocalWriteAt < 6000) {
               return;
             }
-            if (payload.new && (payload.new as { data?: DatabaseState }).data) {
-              this.applyRemoteState((payload.new as { data: DatabaseState }).data);
+            const newRow = payload.new as { data?: DatabaseState; updated_at?: string } | undefined;
+            if (newRow?.updated_at) {
+              this.lastSeenCloudUpdatedAtMs = Math.max(this.lastSeenCloudUpdatedAtMs, parseIsoMs(newRow.updated_at));
+            }
+            if (newRow && newRow.data) {
+              this.applyRemoteState(newRow.data);
               this.lastCloudFetchAt = Date.now();
             } else {
-              // Rapid sync users (14KB) so session changes kick older devices without waiting
+              // Rapid sync meta (~7KB) so deletions & session changes arrive instantly even when payload exceeds 1MB
               await this.pullRemoteUsers();
               this.scheduleFullRemoteSync();
             }
@@ -1175,10 +1354,24 @@ class StorageService {
         )
         .subscribe((status) => {
           this.realtimeStatus = status;
-          if (status === 'SUBSCRIBED' && this.pendingBroadcast) {
-            const pb = this.pendingBroadcast;
-            this.pendingBroadcast = null;
-            this.broadcastLogin(pb.userId, pb.sessionToken, pb.deviceId, pb.timestamp);
+          if (status === 'SUBSCRIBED') {
+            if (this.realtimeReconnectTimer) {
+              window.clearTimeout(this.realtimeReconnectTimer);
+              this.realtimeReconnectTimer = null;
+            }
+            if (this.pendingBroadcast) {
+              const pb = this.pendingBroadcast;
+              this.pendingBroadcast = null;
+              this.broadcastLogin(pb.userId, pb.sessionToken, pb.deviceId, pb.timestamp);
+            }
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            this.realtimeChannel = null;
+            if (!this.realtimeReconnectTimer && typeof window !== 'undefined') {
+              this.realtimeReconnectTimer = window.setTimeout(() => {
+                this.realtimeReconnectTimer = null;
+                this.initRealtimeChannel();
+              }, 3500);
+            }
           }
         });
     } catch (err) {
@@ -1197,11 +1390,15 @@ class StorageService {
     try {
       this.cloudStatus = 'checking';
       // 1. Fetch current cloud state
-      const { data, error } = await client
-        .from('app_state')
-        .select('data')
-        .eq('id', 'main')
-        .maybeSingle();
+      const { data, error } = await withTimeout(
+        client
+          .from('app_state')
+          .select('data, updated_at')
+          .eq('id', 'main')
+          .maybeSingle(),
+        25000,
+        'initSupabaseSync'
+      );
 
       if (error) {
         console.warn('[StorageService] Cloud connection error:', error.message);
@@ -1214,13 +1411,17 @@ class StorageService {
 
       if (data && data.data) {
         this.applyRemoteState(data.data as DatabaseState);
+        this.lastSeenCloudUpdatedAtMs = Math.max(this.lastSeenCloudUpdatedAtMs, parseIsoMs((data as any).updated_at));
         this.lastCloudFetchAt = Date.now();
         this.isInitialSyncDone = true;
       } else {
         // Row doesn't exist yet, insert current local state to cloud
-        const res = await client.from('app_state').upsert({ id: 'main', data: this.state, updated_at: new Date().toISOString() });
+        const writeIso = new Date().toISOString();
+        const res = await client.from('app_state').upsert({ id: 'main', data: this.state, updated_at: writeIso });
         if (res.error) {
           console.error('[Supabase RLS Error]', res.error.message);
+        } else {
+          this.lastSeenCloudUpdatedAtMs = Math.max(this.lastSeenCloudUpdatedAtMs, parseIsoMs(writeIso));
         }
         this.lastCloudFetchAt = Date.now();
         this.isInitialSyncDone = true;
@@ -1314,16 +1515,25 @@ class StorageService {
   public scheduleFullRemoteSync(): void {
     if (this.fullSyncTimeout) window.clearTimeout(this.fullSyncTimeout);
     this.fullSyncTimeout = window.setTimeout(async () => {
+      this.fullSyncTimeout = null;
+      if (this.isCloudSyncRunning || this.hasPendingCloudSync) return;
       const client = getSupabase();
       if (!checkIsSupabaseConfigured() || !client) return;
       try {
-        const { data: cloudRow, error: fetchErr } = await client
-          .from('app_state')
-          .select('data')
-          .eq('id', 'main')
-          .maybeSingle();
+        const { data: cloudRow, error: fetchErr } = await withTimeout(
+          client
+            .from('app_state')
+            .select('data, updated_at')
+            .eq('id', 'main')
+            .maybeSingle(),
+          20000,
+          'scheduleFullRemoteSync'
+        );
         if (!fetchErr && cloudRow?.data) {
           this.applyRemoteState(cloudRow.data as DatabaseState);
+          this.lastSeenCloudUpdatedAtMs = Math.max(this.lastSeenCloudUpdatedAtMs, parseIsoMs((cloudRow as any).updated_at));
+          this.lastCloudFetchAt = Date.now();
+          this.isInitialSyncDone = true;
         }
       } catch (err) {
         console.warn('[StorageService] Full remote sync warning:', err);
@@ -1335,23 +1545,45 @@ class StorageService {
     const client = getSupabase();
     if (!checkIsSupabaseConfigured() || !client) return this.state.users;
 
-    try {
-      const { data, error } = await client
-        .from('app_state')
-        .select('data')
-        .eq('id', 'main')
-        .maybeSingle();
+    // Never fight an active upload; flush any pending local write first
+    if (this.isCloudSyncRunning) return this.state.users;
+    if (this.hasPendingCloudSync) {
+      this.enqueueCloudSync();
+      return this.state.users;
+    }
 
-      if (!error && data?.data) {
-        const remoteUsers = (data.data.users || []) as User[];
-        const remoteDeleted = (data.data.deletedUserIds || []) as string[];
-        const allDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), ...remoteDeleted]));
-        this.state.deletedUserIds = allDeleted;
-        const mergedUsers = mergeUsersList(this.state.users || [], remoteUsers, allDeleted);
-        this.state.users = mergedUsers;
-        this.safeSaveToLocalStorage(this.state);
-        this.notify();
-        return mergedUsers;
+    try {
+      // Lightweight (~7KB) PostgREST projection instead of downloading the full 4MB+ blob every 3.5s
+      const { data, error } = await withTimeout(
+        client
+          .from('app_state')
+          .select(REMOTE_META_SELECT)
+          .eq('id', 'main')
+          .maybeSingle(),
+        6000,
+        'pullRemoteMeta'
+      );
+
+      if (!error && data) {
+        const meta = data as unknown as RemoteMetaRow;
+        const isRecentLocalWrite = Date.now() - this.lastLocalWriteAt < 8000;
+        const { nextState, changed } = applyRemoteMetaToState(this.state, meta, isRecentLocalWrite);
+
+        if (changed) {
+          this.state = nextState;
+          this.safeSaveToLocalStorage(this.state);
+          this.notify();
+        }
+
+        const remoteUpdatedMs = parseIsoMs(meta.updated_at);
+        if (remoteUpdatedMs > this.lastSeenCloudUpdatedAtMs) {
+          this.lastSeenCloudUpdatedAtMs = remoteUpdatedMs;
+          if (!isRecentLocalWrite) {
+            this.scheduleFullRemoteSync();
+          }
+        }
+        this.cloudStatus = 'connected';
+        return this.state.users;
       }
     } catch (err) {
       console.warn('[StorageService] pullRemoteUsers warning:', err);
@@ -1455,48 +1687,20 @@ class StorageService {
   }
 
   public async pushUserSessionDirect(userId: string, sessionToken: string, deviceId: string, timestamp: number): Promise<void> {
-    const client = getSupabase();
-    if (!checkIsSupabaseConfigured() || !client) return;
+    const targetUser = this.state.users.find(u => u.id === userId);
+    if (targetUser) {
+      targetUser.sessionToken = sessionToken;
+      targetUser.deviceId = deviceId;
+      targetUser.sessionUpdatedAt = timestamp;
+    }
+    this.safeSaveToLocalStorage(this.state);
+    this.notify();
 
     try {
-      // 1. Fetch full cloud state so a login on Device B never overwrites Cloud questions/LKPD/deletedUserIds
-      const { data: cloudRow } = await client
-        .from('app_state')
-        .select('data')
-        .eq('id', 'main')
-        .maybeSingle();
-
-      const cloudState = (cloudRow && cloudRow.data) ? (cloudRow.data as DatabaseState) : null;
-      const remoteUsers = cloudState && Array.isArray(cloudState.users) ? cloudState.users : [];
-      const currentDeleted = Array.from(new Set([
-        ...(this.state.deletedUserIds || []),
-        ...(cloudState?.deletedUserIds || [])
-      ]));
-
-      // 2. Merge local user state into cloud users array respecting tombstones
-      const mergedUsers = mergeUsersList(this.state.users, remoteUsers, currentDeleted);
-      const targetUser = mergedUsers.find(u => u.id === userId);
-      if (targetUser) {
-        targetUser.sessionToken = sessionToken;
-        targetUser.deviceId = deviceId;
-        targetUser.sessionUpdatedAt = timestamp;
-      }
-      this.state.users = mergedUsers;
-      this.state.deletedUserIds = currentDeleted;
-      this.safeSaveToLocalStorage(this.state);
-      this.notify();
-
-      // 3. Upsert state preserving cloud content while updating users & deletedUserIds
-      const stateToSave = pruneHeavyBlobs(sanitizeBannedSubtitles({
-        ...this.state,
-        ...(cloudState || {}),
-        users: mergedUsers,
-        deletedUserIds: currentDeleted
-      }));
-
-      await client
-        .from('app_state')
-        .upsert({ id: 'main', data: stateToSave, updated_at: new Date().toISOString() });
+      await Promise.race([
+        this.enqueueCloudSync(),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
+      ]);
     } catch (e) {
       console.warn('[StorageService] pushUserSessionDirect warning:', e);
     }
@@ -1587,106 +1791,15 @@ class StorageService {
       return;
     }
 
-    // Async save to Supabase cloud with lossless remote merge
+    // Route debounced saves through the serialized cloud sync queue to prevent concurrent upsert races
     const client = getSupabase();
     if (checkIsSupabaseConfigured() && client) {
+      this.hasPendingCloudSync = true;
       if (this.syncTimeout) window.clearTimeout(this.syncTimeout);
-      this.syncTimeout = window.setTimeout(async () => {
-        try {
-          // Fetch latest cloud state to merge before writing
-          const { data: cloudData, error: fetchErr } = await client
-            .from('app_state')
-            .select('data')
-            .eq('id', 'main')
-            .maybeSingle();
-
-          if (fetchErr) {
-            console.warn('[StorageService] Save to cloud fetch check failed:', fetchErr.message);
-            this.cloudStatus = 'offline';
-            return;
-          }
-
-          let stateToSave = this.state;
-          if (cloudData && cloudData.data) {
-            const currentDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), ...(cloudData.data.deletedUserIds || [])]));
-            const currentDeletedLkpd = Array.from(new Set([...(this.state.deletedLkpdSubmissionIds || []), ...(cloudData.data.deletedLkpdSubmissionIds || [])]));
-            const currentDeletedEval = Array.from(new Set([...(this.state.deletedEvaluationSubmissionIds || []), ...(cloudData.data.deletedEvaluationSubmissionIds || [])]));
-            const currentDeletedLatsol = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), ...(cloudData.data.deletedLatsolSubmissionIds || [])]));
-
-            const mergedUsers = mergeUsersList(this.state.users || [], cloudData.data.users || [], currentDeleted);
-            const mergedLkpd = mergeSubmissionsList(this.state.lkpdSubmissions || [], cloudData.data.lkpdSubmissions || [], currentDeletedLkpd);
-            const mergedLatsol = mergeArrayById(this.state.latsolSubmissions || [], cloudData.data.latsolSubmissions || [], currentDeletedLatsol);
-            const mergedEval = mergeEvaluationSubmissionsList(this.state.evaluationSubmissions || [], cloudData.data.evaluationSubmissions || [], currentDeletedEval);
-
-            const localLkpdTime = this.state.lkpdUpdatedAt || 0;
-            const cloudLkpdTime = cloudData.data.lkpdUpdatedAt || 0;
-            let resolvedLkpdList = this.state.lkpdList;
-            let resolvedLkpdUpdatedAt = localLkpdTime;
-            let resolvedActiveLkpdId = this.state.activeLkpdId || cloudData.data.activeLkpdId || 'lkpd_1';
-
-            if (cloudLkpdTime > localLkpdTime) {
-              resolvedLkpdList = cloudData.data.lkpdList || this.state.lkpdList;
-              resolvedLkpdUpdatedAt = cloudLkpdTime;
-              resolvedActiveLkpdId = cloudData.data.activeLkpdId || resolvedActiveLkpdId;
-            } else {
-              resolvedLkpdList = (this.state.lkpdList && this.state.lkpdList.length > 0) ? this.state.lkpdList : (cloudData.data.lkpdList || defaultDatabaseState.lkpdList);
-            }
-
-            const localContentTime = this.state.contentUpdatedAt || 0;
-            const cloudContentTime = cloudData.data.contentUpdatedAt || 0;
-            const preferCloudContent = cloudContentTime > localContentTime;
-            const resolvedContentUpdatedAt = Math.max(localContentTime, cloudContentTime);
-
-            stateToSave = {
-              ...this.state,
-              activeLkpdId: resolvedActiveLkpdId,
-              lkpdUpdatedAt: resolvedLkpdUpdatedAt,
-              contentUpdatedAt: resolvedContentUpdatedAt,
-              lkpdList: resolvedLkpdList,
-              latsolRooms: preferCloudContent
-                ? (cloudData.data.latsolRooms?.length ? cloudData.data.latsolRooms : this.state.latsolRooms)
-                : (this.state.latsolRooms?.length ? this.state.latsolRooms : cloudData.data.latsolRooms),
-              evaluationQuestions: preferCloudContent
-                ? (cloudData.data.evaluationQuestions?.length ? cloudData.data.evaluationQuestions : this.state.evaluationQuestions)
-                : (this.state.evaluationQuestions?.length ? this.state.evaluationQuestions : cloudData.data.evaluationQuestions),
-              materials: preferCloudContent
-                ? (cloudData.data.materials?.length ? cloudData.data.materials : this.state.materials)
-                : (this.state.materials?.length ? this.state.materials : cloudData.data.materials),
-              announcements: preferCloudContent
-                ? (cloudData.data.announcements || this.state.announcements)
-                : (this.state.announcements || cloudData.data.announcements),
-              evaluationDurationMinutes: (preferCloudContent ? cloudData.data.evaluationDurationMinutes : this.state.evaluationDurationMinutes) || this.state.evaluationDurationMinutes || cloudData.data.evaluationDurationMinutes || 30,
-              lkpdDurationMinutes: (preferCloudContent ? cloudData.data.lkpdDurationMinutes : this.state.lkpdDurationMinutes) || this.state.lkpdDurationMinutes || cloudData.data.lkpdDurationMinutes || 45,
-              users: mergedUsers,
-              deletedUserIds: currentDeleted,
-              deletedLkpdSubmissionIds: currentDeletedLkpd,
-              deletedEvaluationSubmissionIds: currentDeletedEval,
-              deletedLatsolSubmissionIds: currentDeletedLatsol,
-              excludedRekapUserIds: preferCloudContent
-                ? (cloudData.data.excludedRekapUserIds ?? this.state.excludedRekapUserIds ?? [])
-                : (this.state.excludedRekapUserIds ?? cloudData.data.excludedRekapUserIds ?? []),
-              lkpdSubmissions: mergedLkpd,
-              latsolSubmissions: mergedLatsol,
-              evaluationSubmissions: mergedEval
-            };
-            this.state = stateToSave;
-            this.safeSaveToLocalStorage(this.state);
-            this.notify();
-          }
-          stateToSave = pruneHeavyBlobs(sanitizeBannedSubtitles(stateToSave));
-
-          const { error: upsertErr } = await client
-            .from('app_state')
-            .upsert({ id: 'main', data: stateToSave, updated_at: new Date().toISOString() });
-
-          if (!upsertErr) {
-            this.cloudStatus = 'connected';
-          }
-        } catch (err) {
-          console.error('Failed to sync state to Supabase:', err);
-          this.cloudStatus = 'offline';
-        }
-      }, 100);
+      this.syncTimeout = window.setTimeout(() => {
+        this.syncTimeout = null;
+        this.enqueueCloudSync();
+      }, 150);
     }
   }
 
@@ -1711,48 +1824,15 @@ class StorageService {
       }
     } catch {}
 
-    // 2. Broadcast via Supabase Realtime
-    if (this.realtimeChannel) {
-      try {
-        this.realtimeChannel.send({
-          type: 'broadcast',
-          event: 'user_approved',
-          payload: { userId }
-        });
-      } catch {}
-    }
+    // 2. Broadcast via Supabase Realtime (with redundant pulses)
+    this.sendRealtimeBroadcast('user_approved', { userId });
 
-    // 3. Immediately persist approval to Supabase without overwriting cloud content
-    const client = getSupabase();
-    if (checkIsSupabaseConfigured() && client) {
-      try {
-        const { data: cloudData } = await client
-          .from('app_state')
-          .select('data')
-          .eq('id', 'main')
-          .maybeSingle();
-
-        if (cloudData?.data) {
-          const currentDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), ...(cloudData.data.deletedUserIds || [])]));
-          const mergedUsers = mergeUsersList(this.state.users || [], cloudData.data.users || [], currentDeleted);
-          const t = mergedUsers.find(u => u.id === userId);
-          if (t) t.isApproved = true;
-
-          const stateToSave = pruneHeavyBlobs(sanitizeBannedSubtitles({
-            ...this.state,
-            ...cloudData.data,
-            users: mergedUsers,
-            deletedUserIds: currentDeleted
-          }));
-
-          await client
-            .from('app_state')
-            .upsert({ id: 'main', data: stateToSave, updated_at: new Date().toISOString() });
-        }
-      } catch (err) {
-        console.warn('[StorageService] approveUser cloud sync warning:', err);
-      }
-    }
+    // 3. Persist approval via serialized cloud sync queue with automatic retry
+    const syncPromise = this.enqueueCloudSync();
+    await Promise.race([
+      syncPromise,
+      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
+    ]);
   }
 
   public async removeUser(userId: string): Promise<void> {
@@ -1775,22 +1855,14 @@ class StorageService {
       }
     } catch {}
 
-    // 2. Broadcast via Supabase Realtime
-    if (this.realtimeChannel) {
-      try {
-        this.realtimeChannel.send({
-          type: 'broadcast',
-          event: 'user_deleted',
-          payload: { userId }
-        });
-      } catch {}
-    }
+    // 2. Broadcast via Supabase Realtime (with redundant pulses)
+    this.sendRealtimeBroadcast('user_deleted', { userId });
 
-    // 3. Persist deletion & tombstone to Supabase via fast serialized sync (never blocks UI)
+    // 3. Persist deletion & tombstone to Supabase via fast serialized sync with automatic retry
     const syncPromise = this.enqueueCloudSync();
     await Promise.race([
       syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1500))
+      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
     ]);
   }
 
@@ -1868,18 +1940,29 @@ class StorageService {
       }
     } catch {}
 
-    if (this.realtimeChannel) {
-      try {
-        this.realtimeChannel.send({
-          type: 'broadcast',
-          event: 'submission_deleted',
-          payload
-        });
-      } catch {}
-    }
+    this.sendRealtimeBroadcast('submission_deleted', payload);
+  }
+
+  private scheduleCloudRetry(): void {
+    if (this.cloudRetryTimer || this.cloudRetryCount >= 4 || typeof window === 'undefined') return;
+    const delays = [2000, 4500, 9000, 15000];
+    const delay = delays[Math.min(this.cloudRetryCount, delays.length - 1)];
+    this.cloudRetryCount += 1;
+    this.cloudRetryTimer = window.setTimeout(() => {
+      this.cloudRetryTimer = null;
+      if (this.hasPendingCloudSync && !this.isCloudSyncRunning) {
+        this.enqueueCloudSync();
+      }
+    }, delay);
   }
 
   private enqueueCloudSync(): Promise<boolean> {
+    this.hasPendingCloudSync = true;
+    if (this.cloudRetryTimer) {
+      window.clearTimeout(this.cloudRetryTimer);
+      this.cloudRetryTimer = null;
+    }
+
     if (this.isCloudSyncRunning) {
       this.hasQueuedCloudSync = true;
       return Promise.resolve(true);
@@ -1895,6 +1978,14 @@ class StorageService {
         } while (this.hasQueuedCloudSync);
       } finally {
         this.isCloudSyncRunning = false;
+      }
+
+      if (lastOk) {
+        this.hasPendingCloudSync = false;
+        this.cloudRetryCount = 0;
+      } else {
+        this.hasPendingCloudSync = true;
+        this.scheduleCloudRetry();
       }
       return lastOk;
     };
@@ -1919,7 +2010,7 @@ class StorageService {
     const syncPromise = this.enqueueCloudSync();
     return Promise.race([
       syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1500))
+      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
     ]);
   }
 
@@ -1940,7 +2031,7 @@ class StorageService {
     const syncPromise = this.enqueueCloudSync();
     return Promise.race([
       syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1500))
+      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
     ]);
   }
 
@@ -1952,7 +2043,7 @@ class StorageService {
     const syncPromise = this.enqueueCloudSync();
     return Promise.race([
       syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1500))
+      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
     ]);
   }
 
@@ -1971,20 +2062,12 @@ class StorageService {
       }
     } catch {}
 
-    if (this.realtimeChannel) {
-      try {
-        this.realtimeChannel.send({
-          type: 'broadcast',
-          event: 'rekap_restored',
-          payload: { studentId }
-        });
-      } catch {}
-    }
+    this.sendRealtimeBroadcast('rekap_restored', { studentId });
 
     const syncPromise = this.enqueueCloudSync();
     return Promise.race([
       syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 1500))
+      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
     ]);
   }
 
@@ -2033,59 +2116,50 @@ class StorageService {
 
     try {
       let stateToSave = this.state;
-      const canUseFastMetaMerge = this.isInitialSyncDone && (Date.now() - this.lastCloudFetchAt < 60000);
+      let needFullFetch = !this.isInitialSyncDone;
 
-      if (canUseFastMetaMerge) {
-        // Lightweight (~16KB) tombstone & user check instead of re-downloading 4.6MB blob
+      // Step 1: Lightweight (~7KB) meta check to merge tombstones/users and detect whether another device wrote to Cloud
+      if (!needFullFetch) {
         try {
-          const { data: metaRow } = await withTimeout(
+          const { data: metaRow, error: metaErr } = await withTimeout(
             client
               .from('app_state')
-              .select('users:data->users,deletedUserIds:data->deletedUserIds,deletedLkpdSubmissionIds:data->deletedLkpdSubmissionIds,deletedEvaluationSubmissionIds:data->deletedEvaluationSubmissionIds,deletedLatsolSubmissionIds:data->deletedLatsolSubmissionIds')
+              .select(REMOTE_META_SELECT)
               .eq('id', 'main')
               .maybeSingle(),
             6000,
             'fastMetaFetch'
           );
 
-          if (metaRow) {
-            const m = metaRow as any;
-            const currentDeleted = Array.from(new Set([...(this.state.deletedUserIds || []), ...(Array.isArray(m.deletedUserIds) ? m.deletedUserIds : [])]));
-            const currentDeletedLkpd = Array.from(new Set([...(this.state.deletedLkpdSubmissionIds || []), ...(Array.isArray(m.deletedLkpdSubmissionIds) ? m.deletedLkpdSubmissionIds : [])]));
-            const currentDeletedEval = Array.from(new Set([...(this.state.deletedEvaluationSubmissionIds || []), ...(Array.isArray(m.deletedEvaluationSubmissionIds) ? m.deletedEvaluationSubmissionIds : [])]));
-            const currentDeletedLatsol = Array.from(new Set([...(this.state.deletedLatsolSubmissionIds || []), ...(Array.isArray(m.deletedLatsolSubmissionIds) ? m.deletedLatsolSubmissionIds : [])]));
-
-            const mergedUsers = mergeUsersList(this.state.users || [], Array.isArray(m.users) ? m.users : [], currentDeleted);
-            const lkpdBanned = new Set(currentDeletedLkpd);
-            const evalBanned = new Set(currentDeletedEval);
-            const latsolBanned = new Set(currentDeletedLatsol);
-
-            stateToSave = {
-              ...this.state,
-              users: mergedUsers,
-              deletedUserIds: currentDeleted,
-              deletedLkpdSubmissionIds: currentDeletedLkpd,
-              deletedEvaluationSubmissionIds: currentDeletedEval,
-              deletedLatsolSubmissionIds: currentDeletedLatsol,
-              lkpdSubmissions: (this.state.lkpdSubmissions || []).filter(s => !lkpdBanned.has(s.id)),
-              evaluationSubmissions: (this.state.evaluationSubmissions || []).filter(s => !evalBanned.has(s.id)),
-              latsolSubmissions: (this.state.latsolSubmissions || []).filter(s => !latsolBanned.has(s.id)),
-            };
-            this.state = stateToSave;
-            this.safeSaveToLocalStorage(this.state);
-            this.notify();
+          if (!metaErr && metaRow) {
+            const m = metaRow as unknown as RemoteMetaRow;
+            const remoteUpdatedMs = parseIsoMs(m.updated_at);
+            if (remoteUpdatedMs > this.lastSeenCloudUpdatedAtMs) {
+              // Another device modified Cloud since our last sync; pull full row once so no new submission/edit is lost
+              needFullFetch = true;
+            } else {
+              const { nextState, changed } = applyRemoteMetaToState(this.state, m, true);
+              stateToSave = nextState;
+              if (changed) {
+                this.state = nextState;
+                this.safeSaveToLocalStorage(this.state);
+                this.notify();
+              }
+            }
           }
         } catch (metaErr) {
           console.warn('[StorageService] Fast meta fetch skipped, proceeding with local state:', metaErr);
         }
-      } else {
+      }
+
+      if (needFullFetch) {
         const { data: cloudData } = await withTimeout(
           client
             .from('app_state')
-            .select('data')
+            .select('data, updated_at')
             .eq('id', 'main')
             .maybeSingle(),
-          12000,
+          18000,
           'fullStateFetch'
         );
 
@@ -2154,18 +2228,21 @@ class StorageService {
           this.state = stateToSave;
           this.safeSaveToLocalStorage(this.state);
           this.notify();
+          this.lastSeenCloudUpdatedAtMs = Math.max(this.lastSeenCloudUpdatedAtMs, parseIsoMs((cloudData as any).updated_at));
           this.lastCloudFetchAt = Date.now();
+          this.isInitialSyncDone = true;
         }
       }
 
       stateToSave = pruneHeavyBlobs(sanitizeBannedSubtitles(stateToSave));
+      const writeIso = new Date().toISOString();
       this.lastLocalWriteAt = Date.now();
 
       const { error: upsertErr } = await withTimeout(
         client
           .from('app_state')
-          .upsert({ id: 'main', data: stateToSave, updated_at: new Date().toISOString() }),
-        18000,
+          .upsert({ id: 'main', data: stateToSave, updated_at: writeIso }),
+        45000,
         'appStateUpsert'
       );
 
@@ -2173,8 +2250,10 @@ class StorageService {
         this.cloudStatus = 'connected';
         this.lastLocalWriteAt = Date.now();
         this.lastCloudFetchAt = Date.now();
+        this.lastSeenCloudUpdatedAtMs = Math.max(this.lastSeenCloudUpdatedAtMs, parseIsoMs(writeIso));
         return true;
       }
+      console.warn('[StorageService] Upsert returned error:', upsertErr.message);
       return false;
     } catch (err) {
       console.error('[StorageService] Immediate save failed:', err);

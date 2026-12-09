@@ -201,23 +201,23 @@ export function App() {
         }
 
         const parsed = JSON.parse(stored);
-        if (!parsed || !parsed.id || !parsed.sessionToken) {
+        if (!parsed || !parsed.id) {
           isChecking = false;
           return;
         }
 
         // 1. Check local state (updated instantaneously by Realtime broadcast or sync)
         const currentInDb = storageService.getState().users.find(u => u.id === parsed.id);
-        if (checkTokenKick(currentInDb, parsed.sessionToken)) {
+        if (parsed.sessionToken && checkTokenKick(currentInDb, parsed.sessionToken)) {
           triggerKick(parsed.role);
           isChecking = false;
           return;
         }
 
-        // 2. Active Cloud Poll (fetches 14KB users in ~200ms)
+        // 2. Active Cloud Poll (lightweight ~7KB meta query for users, tombstones, & Rekap exclusions)
         const remoteUsers = await storageService.pullRemoteUsers();
         const latestInDb = remoteUsers.find(u => u.id === parsed.id);
-        if (checkTokenKick(latestInDb, parsed.sessionToken)) {
+        if (parsed.sessionToken && checkTokenKick(latestInDb, parsed.sessionToken)) {
           triggerKick(parsed.role);
           isChecking = false;
           return;

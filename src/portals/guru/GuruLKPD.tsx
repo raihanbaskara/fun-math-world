@@ -18,7 +18,7 @@ export const GuruLKPD: React.FC<{
 
   useEffect(() => {
     return storageService.subscribe(newState => {
-      setDbState(newState);
+      setDbState({ ...newState });
     });
   }, []);
 

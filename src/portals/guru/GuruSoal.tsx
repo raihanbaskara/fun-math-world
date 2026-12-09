@@ -106,7 +106,7 @@ export const GuruSoal: React.FC<{
 
   useEffect(() => {
     return storageService.subscribe(newState => {
-      setDbState(newState);
+      setDbState({ ...newState });
     });
   }, []);
 
