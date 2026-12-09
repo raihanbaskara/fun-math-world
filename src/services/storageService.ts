@@ -972,6 +972,29 @@ function usersSnapshotEqual(a?: User[], b?: User[]): boolean {
   return true;
 }
 
+function hasMissingIds(localIds?: string[] | null, remoteIds?: string[] | null): boolean {
+  if (!Array.isArray(localIds) || localIds.length === 0) return false;
+  const remoteSet = new Set(Array.isArray(remoteIds) ? remoteIds : []);
+  return localIds.some(id => Boolean(id) && !remoteSet.has(id));
+}
+
+export function hasLocalOnlyTombstones(
+  localState: DatabaseState,
+  remote: {
+    deletedUserIds?: string[] | null;
+    deletedLkpdSubmissionIds?: string[] | null;
+    deletedEvaluationSubmissionIds?: string[] | null;
+    deletedLatsolSubmissionIds?: string[] | null;
+  }
+): boolean {
+  return (
+    hasMissingIds(localState.deletedUserIds, remote.deletedUserIds) ||
+    hasMissingIds(localState.deletedLkpdSubmissionIds, remote.deletedLkpdSubmissionIds) ||
+    hasMissingIds(localState.deletedEvaluationSubmissionIds, remote.deletedEvaluationSubmissionIds) ||
+    hasMissingIds(localState.deletedLatsolSubmissionIds, remote.deletedLatsolSubmissionIds)
+  );
+}
+
 export function purgeDeletedUsersHistory(state: DatabaseState): DatabaseState {
   const deletedUserSet = new Set(state.deletedUserIds || []);
   const deletedLkpdSet = new Set(state.deletedLkpdSubmissionIds || []);
@@ -1409,10 +1432,16 @@ class StorageService {
       this.cloudStatus = 'connected';
 
       if (data && data.data) {
-        this.applyRemoteState(data.data as DatabaseState);
+        const remoteState = data.data as DatabaseState;
+        const needsTombstonePush = hasLocalOnlyTombstones(this.state, remoteState);
+        this.applyRemoteState(remoteState);
         this.lastSeenCloudUpdatedAtMs = Math.max(this.lastSeenCloudUpdatedAtMs, parseIsoMs((data as any).updated_at));
         this.lastCloudFetchAt = Date.now();
         this.isInitialSyncDone = true;
+        // If this device holds deletedUserIds/submission tombstones that Cloud does not yet have (e.g. from offline/aborted delete), heal Cloud immediately
+        if (needsTombstonePush) {
+          this.enqueueCloudSync();
+        }
       } else {
         // Row doesn't exist yet, insert current local state to cloud
         const writeIso = new Date().toISOString();
@@ -1564,6 +1593,7 @@ class StorageService {
       if (!error && data) {
         const meta = data as unknown as RemoteMetaRow;
         const isRecentLocalWrite = Date.now() - this.lastLocalWriteAt < 8000;
+        const needsTombstonePush = hasLocalOnlyTombstones(this.state, meta);
         const { nextState, changed } = applyRemoteMetaToState(this.state, meta, isRecentLocalWrite);
 
         if (changed) {
@@ -1580,6 +1610,9 @@ class StorageService {
           }
         }
         this.cloudStatus = 'connected';
+        if (needsTombstonePush) {
+          this.enqueueCloudSync();
+        }
         return this.state.users;
       }
     } catch (err) {
@@ -1861,7 +1894,7 @@ class StorageService {
     const syncPromise = this.enqueueCloudSync();
     await Promise.race([
       syncPromise,
-      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 3500))
+      new Promise<boolean>(resolve => setTimeout(() => resolve(true), 8000))
     ]);
   }
 

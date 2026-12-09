@@ -92,6 +92,13 @@ export function App() {
     }
   }, [db.settings.darkMode]);
 
+  // Trigger lightweight (~7KB) Cloud sync whenever navigating between Admin/Guru/Siswa pages
+  useEffect(() => {
+    if (currentRoute.startsWith('admin/') || currentRoute.startsWith('guru/') || currentRoute.startsWith('siswa/')) {
+      storageService.pullRemoteUsers();
+    }
+  }, [currentRoute]);
+
   const navigateTo = useCallback((route: string, updateHash = true, userOverride?: User | null) => {
     // Authoritative user resolution: userOverride > ref > session storage
     const activeUser = userOverride !== undefined

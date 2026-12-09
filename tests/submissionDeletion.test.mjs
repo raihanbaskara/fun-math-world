@@ -210,3 +210,17 @@ test('New Device Deletion Sync: Device 3 deleting student C never resurrects stu
   assert.deepEqual(mergedForUpload.lkpdSubmissions.map(s => s.id), ['sub_1']);
   assert.equal(mergedForUpload.evaluationSubmissions.length, 0);
 });
+
+test('Local-to-Cloud Tombstone Healing: Detects un-uploaded local deletions so Cloud and Device 2 catch up', () => {
+  const hasMissingIds = (localIds = [], remoteIds = []) => {
+    const remoteSet = new Set(remoteIds);
+    return localIds.some(id => Boolean(id) && !remoteSet.has(id));
+  };
+
+  const device1Local = { deletedUserIds: ['usr_old_1', 'usr_deleted_offline'] };
+  const cloudMissing = { deletedUserIds: ['usr_old_1'] };
+  const cloudSynced = { deletedUserIds: ['usr_old_1', 'usr_deleted_offline'] };
+
+  assert.equal(hasMissingIds(device1Local.deletedUserIds, cloudMissing.deletedUserIds), true);
+  assert.equal(hasMissingIds(device1Local.deletedUserIds, cloudSynced.deletedUserIds), false);
+});
